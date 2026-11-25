@@ -1,0 +1,914 @@
+#include "mainwindow.h"
+#include "mainwindow_helpers.h"
+
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QSpinBox>
+#include <QStatusBar>
+#include <QtGlobal>
+#include <algorithm>
+#include <exception>
+
+using namespace salon_ui;
+
+void MainWindow::updateClientsTable() {
+    const auto& clients = manager->getData().clients;
+    clientsTable->setRowCount(static_cast<int>(clients.size()));
+
+    for (int i = 0; i < static_cast<int>(clients.size()); ++i) {
+        const auto& c = clients[i];
+        auto *idItem = new QTableWidgetItem(QString::number(c->getId()));
+        idItem->setData(Qt::UserRole, c->getId());
+        idItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+        auto *nameItem = new QTableWidgetItem(QString::fromStdString(c->getName()));
+        nameItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+        auto *phoneItem = new QTableWidgetItem(QString::fromStdString(c->getPhone()));
+        phoneItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+        auto *emailItem = new QTableWidgetItem(QString::fromStdString(c->getEmail()));
+        emailItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+        auto *bonusItem = new QTableWidgetItem(QString::number(c->getBonusPoints()));
+        bonusItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        auto *visitsItem = new QTableWidgetItem(QString::number(c->getVisitHistory().size()));
+        visitsItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        clientsTable->setItem(i, 0, idItem);
+        clientsTable->setItem(i, 1, nameItem);
+        clientsTable->setItem(i, 2, phoneItem);
+        clientsTable->setItem(i, 3, emailItem);
+        clientsTable->setItem(i, 4, bonusItem);
+        clientsTable->setItem(i, 5, visitsItem);
+    }
+
+    fitColumnsToTable(clientsTable, {60, 210, 175, 220, 105, 130}, {0, 3, 2, 3, 1, 1});
+}
+
+void MainWindow::onAddClientClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Добавлять клиентов может только администратор.");
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Новый клиент");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 430, 220);
+
+    QLineEdit nameEdit, phoneEdit, emailEdit;
+    phoneEdit.setPlaceholderText("+375 (29) 000-00-00");
+    emailEdit.setPlaceholderText("client@example.by");
+
+    form.addRow("ФИО *:", &nameEdit);
+    form.addRow("Телефон *:", &phoneEdit);
+    form.addRow("Email:", &emailEdit);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString name = nameEdit.text().trimmed();
+        const QString phone = phoneEdit.text().trimmed();
+        const QString email = emailEdit.text().trimmed().isEmpty() ? "no@email.by" : emailEdit.text().trimmed();
+
+        if (name.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО клиента.");
+            return;
+        }
+        if (!isValidPhone(phone)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29) 000-00-00.");
+            return;
+        }
+        if (!isValidEmail(email)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате client@example.by.");
+            return;
+        }
+
+        try {
+            manager->addClient(name, phone, email);
+            dlg.accept();
+        } catch (const std::exception& e) {
+            QMessageBox::warning(&dlg, "Ошибка добавления клиента", e.what());
+        }
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage("Клиент успешно добавлен", 4000);
+}
+
+void MainWindow::onEditClientClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Редактировать клиентов может только администратор.");
+        return;
+    }
+
+    const int clientId = selectedRowId(clientsTable);
+    if (clientId <= 0) {
+        QMessageBox::information(this, "Выбор клиента", "Выберите клиента в таблице.");
+        return;
+    }
+
+    auto client = manager->getClient(clientId);
+    if (!client) {
+        QMessageBox::warning(this, "Ошибка", "Клиент не найден.");
+        return;
+    }
+
+    const QString origName = QString::fromStdString(client->getName());
+    const QString origPhone = QString::fromStdString(client->getPhone());
+    const QString origEmail = QString::fromStdString(client->getEmail());
+    const int origBonus = client->getBonusPoints();
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Редактирование клиента");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 440, 260);
+
+    QLineEdit nameEdit(origName, &dlg);
+    QLineEdit phoneEdit(origPhone, &dlg);
+    QLineEdit emailEdit(origEmail, &dlg);
+    QSpinBox bonusSpin(&dlg);
+    bonusSpin.setRange(0, 100000);
+    bonusSpin.setValue(origBonus);
+
+    form.addRow("ФИО *:", &nameEdit);
+    form.addRow("Телефон *:", &phoneEdit);
+    form.addRow("Email *:", &emailEdit);
+    form.addRow("Бонусы:", &bonusSpin);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString name = nameEdit.text().trimmed();
+        const QString phone = phoneEdit.text().trimmed();
+        const QString email = emailEdit.text().trimmed();
+        const int bonus = bonusSpin.value();
+
+        if (name.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО клиента.");
+            return;
+        }
+        if (!isValidPhone(phone)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29) 000-00-00.");
+            return;
+        }
+        if (!isValidEmail(email)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате client@example.by.");
+            return;
+        }
+
+        const bool unchanged = (name == origName &&
+                                phone == origPhone &&
+                                email == origEmail &&
+                                bonus == origBonus);
+
+        bool updated = false;
+        try {
+            updated = manager->editClient(clientId, name, phone, email, bonus);
+        } catch (const std::exception& e) {
+            if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
+                updated = true;
+            } else {
+                QMessageBox::warning(&dlg, "Ошибка сохранения", e.what());
+                return;
+            }
+        }
+
+        if (!updated && !unchanged) {
+            QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить клиента.");
+            return;
+        }
+
+        for (auto& acc : registeredAccounts) {
+            if (acc.role == UserRole::CLIENT && acc.linkedEntityId == clientId) {
+                acc.fullName = name;
+                acc.phone = phone;
+            }
+        }
+        saveUsersToFile();
+        dlg.accept();
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage(QString("Клиент №%1 обновлён").arg(clientId), 4000);
+}
+
+void MainWindow::onDeleteClientClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Удалять клиентов может только администратор.");
+        return;
+    }
+
+    const int clientId = selectedRowId(clientsTable);
+    if (clientId <= 0) {
+        QMessageBox::information(this, "Выбор клиента", "Выберите клиента в таблице.");
+        return;
+    }
+
+    if (QMessageBox::question(this, "Подтверждение удаления",
+                              QString("Удалить клиента №%1?").arg(clientId)) != QMessageBox::Yes) {
+        return;
+    }
+
+    if (!manager->deleteClient(clientId)) {
+        QMessageBox::warning(this, "Ошибка", "Клиент не найден.");
+        return;
+    }
+
+    registeredAccounts.erase(
+        std::remove_if(registeredAccounts.begin(), registeredAccounts.end(),
+                       [clientId](const AuthAccount& acc) {
+                           return acc.role == UserRole::CLIENT && acc.linkedEntityId == clientId;
+                       }),
+        registeredAccounts.end());
+    saveUsersToFile();
+    refreshAllViews();
+    statusBar()->showMessage(QString("Клиент №%1 удалён").arg(clientId), 4000);
+}
+
+void MainWindow::updateSpecialistsTable() {
+    const auto& specs = manager->getData().specialists;
+    specialistsTable->setRowCount(static_cast<int>(specs.size()));
+
+    for (int i = 0; i < static_cast<int>(specs.size()); ++i) {
+        const auto& s = specs[i];
+        auto *idItem = new QTableWidgetItem(QString::number(s->getId()));
+        idItem->setData(Qt::UserRole, s->getId());
+        idItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+        auto *ratingItem = new QTableWidgetItem(QString::number(s->getRating(), 'f', 1));
+        ratingItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        specialistsTable->setItem(i, 0, idItem);
+        specialistsTable->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(s->getName())));
+        specialistsTable->setItem(i, 2, new QTableWidgetItem(QString::fromStdString(s->getSpecialization())));
+        specialistsTable->setItem(i, 3, new QTableWidgetItem(QString::fromStdString(s->getPhone())));
+        specialistsTable->setItem(i, 4, ratingItem);
+        specialistsTable->setItem(i, 5, new QTableWidgetItem(s->isActive() ? "Активен" : "Неактивен"));
+    }
+
+    fitColumnsToTable(specialistsTable, {60, 190, 170, 175, 105, 120}, {0, 3, 3, 2, 1, 1});
+}
+
+void MainWindow::onAddSpecialistClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Добавлять мастеров может только администратор.");
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Новый мастер");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 450, 260);
+
+    QLineEdit nameEdit, phoneEdit, emailEdit, specEdit;
+    phoneEdit.setPlaceholderText("+375 (29) 000-00-00");
+    emailEdit.setPlaceholderText("master@salon.by");
+    specEdit.setPlaceholderText("Например: Парикмахер");
+
+    form.addRow("ФИО *:", &nameEdit);
+    form.addRow("Специализация *:", &specEdit);
+    form.addRow("Телефон *:", &phoneEdit);
+    form.addRow("Email *:", &emailEdit);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString name = nameEdit.text().trimmed();
+        const QString spec = specEdit.text().trimmed();
+        const QString phone = phoneEdit.text().trimmed();
+        const QString email = emailEdit.text().trimmed();
+
+        if (name.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО мастера.");
+            return;
+        }
+        if (spec.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию мастера.");
+            return;
+        }
+        if (!isValidPhone(phone)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29) 000-00-00.");
+            return;
+        }
+        if (!isValidEmail(email)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате master@salon.by.");
+            return;
+        }
+
+        try {
+            manager->addSpecialist(name, phone, email, spec);
+            dlg.accept();
+        } catch (const std::exception& e) {
+            QMessageBox::warning(&dlg, "Ошибка добавления мастера", e.what());
+        }
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage("Мастер успешно добавлен", 4000);
+}
+
+void MainWindow::onEditSpecialistClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Редактировать мастеров может только администратор.");
+        return;
+    }
+
+    const int specId = selectedRowId(specialistsTable);
+    if (specId <= 0) {
+        QMessageBox::information(this, "Выбор мастера", "Выберите мастера в таблице.");
+        return;
+    }
+
+    auto spec = manager->getSpecialist(specId);
+    if (!spec) {
+        QMessageBox::warning(this, "Ошибка", "Мастер не найден.");
+        return;
+    }
+
+    const QString origName = QString::fromStdString(spec->getName());
+    const QString origSpec = QString::fromStdString(spec->getSpecialization());
+    const QString origPhone = QString::fromStdString(spec->getPhone());
+    const QString origEmail = QString::fromStdString(spec->getEmail());
+    const bool origActive = spec->isActive();
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Редактирование мастера");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 450, 290);
+
+    QLineEdit nameEdit(origName, &dlg);
+    QLineEdit specEdit(origSpec, &dlg);
+    QLineEdit phoneEdit(origPhone, &dlg);
+    QLineEdit emailEdit(origEmail, &dlg);
+    QCheckBox activeCheck("Активен", &dlg);
+    activeCheck.setChecked(origActive);
+
+    form.addRow("ФИО *:", &nameEdit);
+    form.addRow("Специализация *:", &specEdit);
+    form.addRow("Телефон *:", &phoneEdit);
+    form.addRow("Email *:", &emailEdit);
+    form.addRow("Статус:", &activeCheck);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString name = nameEdit.text().trimmed();
+        const QString specialization = specEdit.text().trimmed();
+        const QString phone = phoneEdit.text().trimmed();
+        const QString email = emailEdit.text().trimmed();
+        const bool active = activeCheck.isChecked();
+
+        if (name.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО мастера.");
+            return;
+        }
+        if (specialization.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию мастера.");
+            return;
+        }
+        if (!isValidPhone(phone)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29) 000-00-00.");
+            return;
+        }
+        if (!isValidEmail(email)) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате master@salon.by.");
+            return;
+        }
+
+        const bool unchanged = (name == origName &&
+                                specialization == origSpec &&
+                                phone == origPhone &&
+                                email == origEmail &&
+                                active == origActive);
+
+        bool updated = false;
+        try {
+            updated = manager->editSpecialist(specId, name, phone, email, specialization, active);
+        } catch (const std::exception& e) {
+            if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
+                updated = true;
+            } else {
+                QMessageBox::warning(&dlg, "Ошибка сохранения", e.what());
+                return;
+            }
+        }
+
+        if (!updated && !unchanged) {
+            QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить мастера.");
+            return;
+        }
+
+        for (auto& acc : registeredAccounts) {
+            if (acc.role == UserRole::SPECIALIST && acc.linkedEntityId == specId) {
+                acc.fullName = name;
+                acc.phone = phone;
+                acc.specialization = specialization;
+            }
+        }
+        saveUsersToFile();
+        dlg.accept();
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage(QString("Мастер №%1 обновлён").arg(specId), 4000);
+}
+
+void MainWindow::onDeleteSpecialistClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Удалять мастеров может только администратор.");
+        return;
+    }
+
+    const int specId = selectedRowId(specialistsTable);
+    if (specId <= 0) {
+        QMessageBox::information(this, "Выбор мастера", "Выберите мастера в таблице.");
+        return;
+    }
+
+    if (QMessageBox::question(this, "Подтверждение удаления",
+                              QString("Удалить мастера №%1?").arg(specId)) != QMessageBox::Yes) {
+        return;
+    }
+
+    if (!manager->deleteSpecialist(specId)) {
+        QMessageBox::warning(this, "Ошибка", "Мастер не найден.");
+        return;
+    }
+
+    registeredAccounts.erase(
+        std::remove_if(registeredAccounts.begin(), registeredAccounts.end(),
+                       [specId](const AuthAccount& acc) {
+                           return acc.role == UserRole::SPECIALIST && acc.linkedEntityId == specId;
+                       }),
+        registeredAccounts.end());
+    saveUsersToFile();
+    refreshAllViews();
+    statusBar()->showMessage(QString("Мастер №%1 удалён").arg(specId), 4000);
+}
+
+void MainWindow::updateServicesTable() {
+    const auto& services = manager->getData().services;
+    servicesTable->setRowCount(static_cast<int>(services.size()));
+
+    for (int i = 0; i < static_cast<int>(services.size()); ++i) {
+        const auto& s = services[i];
+        auto *idItem = new QTableWidgetItem(QString::number(s->getId()));
+        idItem->setData(Qt::UserRole, s->getId());
+        idItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+        auto *priceItem = new QTableWidgetItem(QString::number(s->getPrice(), 'f', 2));
+        priceItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        auto *durItem = new QTableWidgetItem(QString::number(s->getDuration()));
+        durItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        servicesTable->setItem(i, 0, idItem);
+        servicesTable->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(s->getName())));
+        servicesTable->setItem(i, 2, new QTableWidgetItem(QString::fromStdString(s->getCategory())));
+        servicesTable->setItem(i, 3, priceItem);
+        servicesTable->setItem(i, 4, durItem);
+    }
+
+    fitColumnsToTable(servicesTable, {60, 240, 170, 120, 165}, {0, 4, 3, 1, 1});
+    syncServiceActionButtons();
+}
+
+void MainWindow::onAddServiceClicked() {
+    if (currentRole != UserRole::ADMIN && currentRole != UserRole::SPECIALIST) {
+        QMessageBox::warning(this, "Доступ запрещён", "Добавлять услуги могут только мастер и администратор.");
+        return;
+    }
+
+    const QString masterSpecialization = currentMasterSpecialization();
+    if (currentRole == UserRole::SPECIALIST && masterSpecialization.isEmpty()) {
+        QMessageBox::warning(this, "Ошибка профиля", "У текущего мастера не указана специализация.");
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Новая услуга");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 470, 260);
+
+    QLineEdit nameEdit, specEdit;
+    if (currentRole == UserRole::SPECIALIST) {
+        specEdit.setText(masterSpecialization);
+        specEdit.setReadOnly(true);
+        specEdit.setPlaceholderText("Ваша специализация");
+    } else {
+        specEdit.setPlaceholderText("Должна совпадать со специализацией мастера");
+    }
+
+    QDoubleSpinBox priceSpin;
+    priceSpin.setRange(0.0, 10000.0);
+    priceSpin.setValue(50.0);
+    priceSpin.setSuffix(" BYN");
+
+    QSpinBox durationSpin;
+    durationSpin.setRange(5, 480);
+    durationSpin.setSingleStep(5);
+    durationSpin.setValue(60);
+    durationSpin.setSuffix(" мин");
+
+    form.addRow("Название услуги *:", &nameEdit);
+    form.addRow("Специализация *:", &specEdit);
+    form.addRow("Стоимость:", &priceSpin);
+    form.addRow("Длительность:", &durationSpin);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString name = nameEdit.text().trimmed();
+        const QString specialization = specEdit.text().trimmed();
+
+        if (name.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите название услуги.");
+            return;
+        }
+        if (specialization.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию услуги.");
+            return;
+        }
+
+        if (currentRole == UserRole::SPECIALIST) {
+            if (specialization.compare(masterSpecialization, Qt::CaseInsensitive) != 0) {
+                QMessageBox::warning(&dlg, "Ошибка валидации",
+                                     QString("Вы можете добавлять услуги только под свою специализацию: %1.")
+                                         .arg(masterSpecialization));
+                return;
+            }
+        } else {
+            bool matchedSpecialist = false;
+            for (const auto& s : manager->getData().specialists) {
+                if (s && QString::fromStdString(s->getSpecialization()).trimmed().compare(specialization, Qt::CaseInsensitive) == 0) {
+                    matchedSpecialist = true;
+                    break;
+                }
+            }
+            if (!matchedSpecialist) {
+                QMessageBox::warning(&dlg, "Ошибка ввода",
+                                     "Специализация услуги должна совпадать со специализацией хотя бы одного мастера.");
+                return;
+            }
+        }
+
+        try {
+            auto createdService = manager->addService(name, specialization, priceSpin.value(), durationSpin.value());
+            if (currentRole == UserRole::SPECIALIST && createdService) {
+                auto spec = manager->getSpecialist(currentSpecialistId);
+                if (spec) {
+                    spec->addService(createdService);
+                }
+            }
+            dlg.accept();
+        } catch (const std::exception& e) {
+            QMessageBox::warning(&dlg, "Ошибка добавления услуги", e.what());
+        }
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage("Услуга успешно добавлена", 4000);
+}
+
+void MainWindow::onEditServiceClicked() {
+    const int serviceId = selectedRowId(servicesTable);
+    if (serviceId <= 0) {
+        QMessageBox::information(this, "Выбор услуги", "Выберите услугу в таблице.");
+        return;
+    }
+
+    if (currentRole != UserRole::ADMIN && !canSpecialistManageService(serviceId)) {
+        QMessageBox::warning(this, "Доступ запрещён", "Мастер может редактировать только свои услуги.");
+        return;
+    }
+
+    auto service = manager->getService(serviceId);
+    if (!service) {
+        QMessageBox::warning(this, "Ошибка", "Услуга не найдена.");
+        return;
+    }
+
+    const QString masterSpecialization = currentMasterSpecialization();
+    const QString origName = QString::fromStdString(service->getName());
+    const QString origSpec = QString::fromStdString(service->getCategory());
+    const double origPrice = service->getPrice();
+    const int origDuration = service->getDuration();
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Редактирование услуги");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 470, 260);
+
+    QLineEdit nameEdit(origName, &dlg);
+    QLineEdit specEdit(origSpec, &dlg);
+    if (currentRole == UserRole::SPECIALIST) {
+        specEdit.setText(masterSpecialization.isEmpty() ? specEdit.text() : masterSpecialization);
+        specEdit.setReadOnly(true);
+    }
+
+    QDoubleSpinBox priceSpin(&dlg);
+    priceSpin.setRange(0.0, 10000.0);
+    priceSpin.setValue(origPrice);
+    priceSpin.setSuffix(" BYN");
+
+    QSpinBox durationSpin(&dlg);
+    durationSpin.setRange(5, 480);
+    durationSpin.setSingleStep(5);
+    durationSpin.setValue(origDuration);
+    durationSpin.setSuffix(" мин");
+
+    form.addRow("Название услуги *:", &nameEdit);
+    form.addRow("Специализация *:", &specEdit);
+    form.addRow("Стоимость:", &priceSpin);
+    form.addRow("Длительность:", &durationSpin);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString name = nameEdit.text().trimmed();
+        const QString specialization = specEdit.text().trimmed();
+        const double price = priceSpin.value();
+        const int duration = durationSpin.value();
+
+        if (name.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите название услуги.");
+            return;
+        }
+        if (specialization.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию услуги.");
+            return;
+        }
+
+        if (currentRole == UserRole::SPECIALIST && !masterSpecialization.isEmpty() &&
+            specialization.compare(masterSpecialization, Qt::CaseInsensitive) != 0) {
+            QMessageBox::warning(&dlg, "Ошибка валидации",
+                                 QString("Вы можете указывать только свою специализацию: %1.")
+                                     .arg(masterSpecialization));
+            return;
+        }
+
+        const bool unchanged = (name == origName &&
+                                specialization == origSpec &&
+                                qFuzzyCompare(price + 1.0, origPrice + 1.0) &&
+                                duration == origDuration);
+
+        const int ownerId = (currentRole == UserRole::SPECIALIST) ? currentSpecialistId : -1;
+        bool updated = false;
+        try {
+            updated = manager->editService(serviceId, name, specialization, price, duration, ownerId);
+        } catch (const std::exception& e) {
+            if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
+                updated = true;
+            } else {
+                QMessageBox::warning(&dlg, "Ошибка сохранения", e.what());
+                return;
+            }
+        }
+
+        if (!updated && !unchanged) {
+            QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить услугу.");
+            return;
+        }
+
+        dlg.accept();
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage(QString("Услуга №%1 обновлена").arg(serviceId), 4000);
+}
+
+void MainWindow::onDeleteServiceClicked() {
+    const int serviceId = selectedRowId(servicesTable);
+    if (serviceId <= 0) {
+        QMessageBox::information(this, "Выбор услуги", "Выберите услугу в таблице.");
+        return;
+    }
+
+    if (currentRole != UserRole::ADMIN && !canSpecialistManageService(serviceId)) {
+        QMessageBox::warning(this, "Доступ запрещён", "Мастер может удалять только свои услуги.");
+        return;
+    }
+
+    if (QMessageBox::question(this, "Подтверждение удаления",
+                              QString("Удалить услугу №%1?").arg(serviceId)) != QMessageBox::Yes) {
+        return;
+    }
+
+    if (!manager->deleteService(serviceId)) {
+        QMessageBox::warning(this, "Ошибка", "Услуга не найдена.");
+        return;
+    }
+
+    refreshAllViews();
+    statusBar()->showMessage(QString("Услуга №%1 удалена").arg(serviceId), 4000);
+}
+
+void MainWindow::updateWorkplacesTable() {
+    const auto& workplaces = manager->getData().workplaces;
+    workplacesTable->setRowCount(static_cast<int>(workplaces.size()));
+
+    for (int i = 0; i < static_cast<int>(workplaces.size()); ++i) {
+        const auto& w = workplaces[i];
+        auto *idItem = new QTableWidgetItem(QString::number(w->getId()));
+        idItem->setData(Qt::UserRole, w->getId());
+        idItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+        auto *cabItem = new QTableWidgetItem(QString::number(w->getCabinetNumber()));
+        cabItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        auto *resItem = new QTableWidgetItem(QString::number(w->getReservations().size()));
+        resItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        workplacesTable->setItem(i, 0, idItem);
+        workplacesTable->setItem(i, 1, cabItem);
+        workplacesTable->setItem(i, 2, new QTableWidgetItem(QString::fromStdString(w->getType())));
+        QString reqSpec = QString::fromStdString(w->getSpecializationRequired());
+        workplacesTable->setItem(i, 3, new QTableWidgetItem(reqSpec.isEmpty() ? "Универсальный" : reqSpec));
+        workplacesTable->setItem(i, 4, resItem);
+    }
+
+    fitColumnsToTable(workplacesTable, {60, 110, 200, 190, 155}, {0, 1, 3, 3, 1});
+}
+
+void MainWindow::onAddWorkplaceClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Добавлять кабинеты может только администратор.");
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Новый кабинет");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 450, 220);
+
+    QSpinBox cabSpin;
+    cabSpin.setRange(1, 999);
+    cabSpin.setValue(104);
+
+    QLineEdit typeEdit, specEdit;
+    typeEdit.setText("Стандартный кабинет");
+    specEdit.setPlaceholderText("Оставьте пустым для универсального");
+
+    form.addRow("Номер кабинета *:", &cabSpin);
+    form.addRow("Тип помещения *:", &typeEdit);
+    form.addRow("Специализация:", &specEdit);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString type = typeEdit.text().trimmed();
+        const QString spec = specEdit.text().trimmed();
+
+        if (type.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите тип помещения.");
+            return;
+        }
+
+        try {
+            manager->addWorkplace(cabSpin.value(), type, spec);
+            dlg.accept();
+        } catch (const std::exception& e) {
+            QMessageBox::warning(&dlg, "Ошибка добавления кабинета", e.what());
+        }
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage("Кабинет успешно добавлен", 4000);
+}
+
+void MainWindow::onEditWorkplaceClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Редактировать кабинеты может только администратор.");
+        return;
+    }
+
+    const int wpId = selectedRowId(workplacesTable);
+    if (wpId <= 0) {
+        QMessageBox::information(this, "Выбор кабинета", "Выберите кабинет в таблице.");
+        return;
+    }
+
+    auto wp = manager->getWorkplace(wpId);
+    if (!wp) {
+        QMessageBox::warning(this, "Ошибка", "Кабинет не найден.");
+        return;
+    }
+
+    const int origCab = wp->getCabinetNumber();
+    const QString origType = QString::fromStdString(wp->getType());
+    const QString origSpec = QString::fromStdString(wp->getSpecializationRequired());
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Редактирование кабинета");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 450, 220);
+
+    QSpinBox cabSpin(&dlg);
+    cabSpin.setRange(1, 999);
+    cabSpin.setValue(origCab);
+
+    QLineEdit typeEdit(origType, &dlg);
+    QLineEdit specEdit(origSpec, &dlg);
+    specEdit.setPlaceholderText("Оставьте пустым для универсального");
+
+    form.addRow("Номер кабинета *:", &cabSpin);
+    form.addRow("Тип помещения *:", &typeEdit);
+    form.addRow("Специализация:", &specEdit);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const int cab = cabSpin.value();
+        const QString type = typeEdit.text().trimmed();
+        const QString spec = specEdit.text().trimmed();
+
+        if (type.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите тип помещения.");
+            return;
+        }
+
+        const bool unchanged = (cab == origCab &&
+                                type == origType &&
+                                spec == origSpec);
+
+        bool updated = false;
+        try {
+            updated = manager->editWorkplace(wpId, cab, type, spec);
+        } catch (const std::exception& e) {
+            if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
+                updated = true;
+            } else {
+                QMessageBox::warning(&dlg, "Ошибка сохранения", e.what());
+                return;
+            }
+        }
+
+        if (!updated && !unchanged) {
+            QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить кабинет.");
+            return;
+        }
+
+        dlg.accept();
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    refreshAllViews();
+    statusBar()->showMessage(QString("Кабинет №%1 обновлён").arg(wpId), 4000);
+}
+
+void MainWindow::onDeleteWorkplaceClicked() {
+    if (currentRole != UserRole::ADMIN) {
+        QMessageBox::warning(this, "Доступ запрещён", "Удалять кабинеты может только администратор.");
+        return;
+    }
+
+    const int wpId = selectedRowId(workplacesTable);
+    if (wpId <= 0) {
+        QMessageBox::information(this, "Выбор кабинета", "Выберите кабинет в таблице.");
+        return;
+    }
+
+    if (QMessageBox::question(this, "Подтверждение удаления",
+                              QString("Удалить кабинет №%1?").arg(wpId)) != QMessageBox::Yes) {
+        return;
+    }
+
+    if (!manager->deleteWorkplace(wpId)) {
+        QMessageBox::warning(this, "Ошибка", "Кабинет не найден.");
+        return;
+    }
+
+    refreshAllViews();
+    statusBar()->showMessage(QString("Кабинет №%1 удалён").arg(wpId), 4000);
+}
