@@ -94,14 +94,16 @@ public:
     std::shared_ptr<Workplace> addWorkplace(
         int cabinetNumber,
         const QString& type,
-        const QString& specializationRequired
+        const QString& specializationRequired,
+        int maxSpecialists = 1
         );
 
     bool editWorkplace(
         int id,
         int cabinetNumber,
         const QString& type,
-        const QString& specializationRequired
+        const QString& specializationRequired,
+        int maxSpecialists = 1
         );
 
     bool deleteWorkplace(int id);

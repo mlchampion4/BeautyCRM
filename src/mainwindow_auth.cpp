@@ -6,15 +6,44 @@
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTextStream>
+#include <QToolButton>
 #include <exception>
 
 using namespace salon_ui;
+
+namespace {
+
+QWidget* makePasswordFieldWithToggle(QDialog *parent, QLineEdit *lineEdit) {
+    auto *container = new QWidget(parent);
+    auto *layout = new QHBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(6);
+
+    auto *toggleBtn = new QToolButton(container);
+    toggleBtn->setCheckable(true);
+    toggleBtn->setText(QStringLiteral("Показать"));
+    toggleBtn->setToolTip(QStringLiteral("Показать пароль"));
+    toggleBtn->setCursor(Qt::PointingHandCursor);
+
+    QObject::connect(toggleBtn, &QToolButton::toggled, lineEdit, [lineEdit, toggleBtn](bool checked) {
+        lineEdit->setEchoMode(checked ? QLineEdit::Normal : QLineEdit::Password);
+        toggleBtn->setText(checked ? QStringLiteral("Скрыть") : QStringLiteral("Показать"));
+        toggleBtn->setToolTip(checked ? QStringLiteral("Скрыть пароль") : QStringLiteral("Показать пароль"));
+    });
+
+    layout->addWidget(lineEdit, 1);
+    layout->addWidget(toggleBtn, 0);
+    return container;
+}
+
+}
 
 void MainWindow::loadUsersFromFile() {
     registeredAccounts.clear();
@@ -28,6 +57,7 @@ void MainWindow::loadUsersFromFile() {
         return;
     }
 
+    bool needsRewrite = false;
     QTextStream in(&file);
     while (!in.atEnd()) {
         const QString line = in.readLine().trimmed();
@@ -52,9 +82,25 @@ void MainWindow::loadUsersFromFile() {
         acc.specialization = unescapeField(parts[5]);
         acc.linkedEntityId = parts[6].toInt();
 
+        if (parts.size() >= 8) {
+            acc.isApproved = (parts[7].trimmed().toInt() != 0);
+        } else {
+            acc.isApproved = true;
+            needsRewrite = true;
+        }
+
         if (!acc.login.isEmpty() && !acc.password.isEmpty()) {
+            if (!isHashedPasswordFormat(acc.password)) {
+                acc.password = hashPassword(acc.password);
+                needsRewrite = true;
+            }
             registeredAccounts.push_back(acc);
         }
+    }
+    file.close();
+
+    if (needsRewrite) {
+        saveUsersToFile();
     }
 }
 
@@ -67,13 +113,17 @@ void MainWindow::saveUsersToFile() const {
     QTextStream out(&file);
     for (const auto &acc : registeredAccounts) {
         const QString roleStr = (acc.role == UserRole::SPECIALIST) ? "SPECIALIST" : "CLIENT";
+        const QString hashedPass = isHashedPasswordFormat(acc.password)
+                                       ? acc.password
+                                       : hashPassword(acc.password);
         out << escapeField(acc.fullName) << "|"
             << escapeField(acc.login) << "|"
-            << escapeField(acc.password) << "|"
+            << escapeField(hashedPass) << "|"
             << escapeField(acc.phone) << "|"
             << roleStr << "|"
             << escapeField(acc.specialization) << "|"
-            << acc.linkedEntityId << "\n";
+            << acc.linkedEntityId << "|"
+            << (acc.isApproved ? 1 : 0) << "\n";
     }
 }
 
@@ -109,6 +159,9 @@ void MainWindow::syncRegisteredAccountsWithManager() {
                 if (s && (s->getId() == acc.linkedEntityId ||
                           QString::fromStdString(s->getEmail()).compare(acc.login, Qt::CaseInsensitive) == 0)) {
                     acc.linkedEntityId = s->getId();
+                    if (!acc.isApproved && s->isActive()) {
+                        s->setActive(false);
+                    }
                     found = true;
                     break;
                 }
@@ -120,6 +173,7 @@ void MainWindow::syncRegisteredAccountsWithManager() {
                     const QString spec = acc.specialization.trimmed().isEmpty() ? "Универсальный" : acc.specialization.trimmed();
                     auto created = manager->addSpecialist(acc.fullName, phone, email, spec);
                     if (created) {
+                        created->setActive(acc.isApproved);
                         acc.linkedEntityId = created->getId();
                         changed = true;
                     }
@@ -160,34 +214,18 @@ QString MainWindow::currentMasterSpecialization() const {
 
 bool MainWindow::canSpecialistManageService(int serviceId) const {
     if (currentRole == UserRole::ADMIN) return true;
-    if (currentRole != UserRole::SPECIALIST || serviceId <= 0) return false;
-    return manager->specialistOwnsService(currentSpecialistId, serviceId);
-}
+    if (currentRole != UserRole::SPECIALIST || serviceId <= 0 || currentSpecialistId <= 0) return false;
 
-void MainWindow::syncServiceActionButtons() {
-    if (currentRole == UserRole::ADMIN) {
-        addServiceBtn->setVisible(true);
-        editServiceBtn->setVisible(true);
-        deleteServiceBtn->setVisible(true);
-        editServiceBtn->setEnabled(true);
-        deleteServiceBtn->setEnabled(true);
-        return;
+    auto spec = manager->getSpecialist(currentSpecialistId);
+    if (!spec) return false;
+
+    const auto ownedServices = spec->getServices();
+    for (const auto& svc : ownedServices) {
+        if (svc && svc->getId() == serviceId) {
+            return true;
+        }
     }
-
-    if (currentRole == UserRole::SPECIALIST) {
-        addServiceBtn->setVisible(true);
-        editServiceBtn->setVisible(true);
-        deleteServiceBtn->setVisible(true);
-        const int srvId = selectedRowId(servicesTable);
-        const bool allowed = canSpecialistManageService(srvId);
-        editServiceBtn->setEnabled(allowed);
-        deleteServiceBtn->setEnabled(allowed);
-        return;
-    }
-
-    addServiceBtn->setVisible(false);
-    editServiceBtn->setVisible(false);
-    deleteServiceBtn->setVisible(false);
+    return false;
 }
 
 bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
@@ -195,7 +233,7 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
     regDlg.setWindowTitle("Регистрация — BeautySalon CRM");
     regDlg.setModal(true);
     QFormLayout form(&regDlg);
-    configureModalDialog(regDlg, 480, 360);
+    configureModalDialog(regDlg, 520, 390);
 
     QComboBox roleCombo(&regDlg);
     roleCombo.addItem("Клиент", static_cast<int>(UserRole::CLIENT));
@@ -210,13 +248,15 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
     QLineEdit loginEdit(&regDlg);
     loginEdit.setPlaceholderText("user@example.by или логин");
 
-    QLineEdit passwordEdit(&regDlg);
-    passwordEdit.setEchoMode(QLineEdit::Password);
-    passwordEdit.setPlaceholderText("Минимум 4 символа без пробелов");
+    auto *passwordEdit = new QLineEdit(&regDlg);
+    passwordEdit->setEchoMode(QLineEdit::Password);
+    passwordEdit->setPlaceholderText("Минимум 4 символа без пробелов");
+    QWidget *passwordRow = makePasswordFieldWithToggle(&regDlg, passwordEdit);
 
-    QLineEdit confirmPassEdit(&regDlg);
-    confirmPassEdit.setEchoMode(QLineEdit::Password);
-    confirmPassEdit.setPlaceholderText("Повторите пароль");
+    auto *confirmPassEdit = new QLineEdit(&regDlg);
+    confirmPassEdit->setEchoMode(QLineEdit::Password);
+    confirmPassEdit->setPlaceholderText("Повторите пароль");
+    QWidget *confirmPassRow = makePasswordFieldWithToggle(&regDlg, confirmPassEdit);
 
     QLabel specLabel("Специализация *:", &regDlg);
     QLineEdit specEdit(&regDlg);
@@ -237,8 +277,8 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
     form.addRow("ФИО *:", &nameEdit);
     form.addRow("Телефон *:", &phoneEdit);
     form.addRow("Логин / Email *:", &loginEdit);
-    form.addRow("Пароль *:", &passwordEdit);
-    form.addRow("Подтверждение *:", &confirmPassEdit);
+    form.addRow("Пароль *:", passwordRow);
+    form.addRow("Подтверждение *:", confirmPassRow);
     form.addRow(&specLabel, &specEdit);
 
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &regDlg);
@@ -250,8 +290,8 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
         const QString fullName = nameEdit.text().trimmed();
         const QString phone = phoneEdit.text().trimmed();
         const QString login = loginEdit.text().trimmed();
-        const QString password = passwordEdit.text();
-        const QString confirmPass = confirmPassEdit.text();
+        const QString password = passwordEdit->text();
+        const QString confirmPass = confirmPassEdit->text();
         const QString spec = specEdit.text().trimmed();
 
         if (fullName.isEmpty()) {
@@ -260,7 +300,7 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
         }
         if (!isValidPhone(phone)) {
             QMessageBox::warning(&regDlg, "Ошибка валидации",
-                                 "Телефон должен быть в формате +375 (29) 000-00-00.");
+                                 "Телефон должен быть в формате +375 (29|44|25) 000-00-00.");
             return;
         }
         if (!isValidLogin(login)) {
@@ -295,6 +335,7 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
             }
         }
 
+        const bool approvedByDefault = (chosenRole == UserRole::CLIENT);
         int linkedId = -1;
         const QString emailForEntity = isValidEmail(login) ? login : "user@salon.by";
 
@@ -304,21 +345,25 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
                 if (created) linkedId = created->getId();
             } else {
                 auto created = manager->addSpecialist(fullName, phone, emailForEntity, spec);
-                if (created) linkedId = created->getId();
+                if (created) {
+                    created->setActive(false);
+                    linkedId = created->getId();
+                }
             }
         } catch (const std::exception &e) {
-            QMessageBox::warning(&regDlg, "Ошибка создания профиля", e.what());
+            QMessageBox::warning(&regDlg, "Ошибка создания профиля", QString::fromUtf8(e.what()));
             return;
         }
 
         AuthAccount newAcc;
         newAcc.fullName = fullName;
         newAcc.login = login;
-        newAcc.password = password;
+        newAcc.password = hashPassword(password);
         newAcc.phone = phone;
         newAcc.role = chosenRole;
         newAcc.specialization = (chosenRole == UserRole::SPECIALIST) ? spec : QString();
         newAcc.linkedEntityId = linkedId;
+        newAcc.isApproved = approvedByDefault;
 
         registeredAccounts.push_back(newAcc);
         saveUsersToFile();
@@ -328,8 +373,13 @@ bool MainWindow::showRegistrationDialog(QWidget *parentDlg, QString *outLogin) {
             *outLogin = login;
         }
 
-        QMessageBox::information(&regDlg, "Регистрация выполнена",
-                                 "Аккаунт успешно зарегистрирован и сохранён. Теперь вы можете войти.");
+        if (chosenRole == UserRole::SPECIALIST) {
+            QMessageBox::information(&regDlg, "Заявка отправлена",
+                                     "Регистрация мастера отправлена на подтверждение администратору. Вход станет доступен после одобрения заявки.");
+        } else {
+            QMessageBox::information(&regDlg, "Регистрация выполнена",
+                                     "Аккаунт успешно зарегистрирован и сохранён. Теперь вы можете войти.");
+        }
         regDlg.accept();
     });
 
@@ -341,21 +391,22 @@ bool MainWindow::showLoginDialog(bool allowCancel) {
     dlg.setWindowTitle("Авторизация — BeautySalon CRM");
     dlg.setModal(true);
     QFormLayout form(&dlg);
-    configureModalDialog(dlg, 460, 250);
+    configureModalDialog(dlg, 500, 260);
 
     QLineEdit loginEdit(&dlg);
     loginEdit.setPlaceholderText("Введите логин или email");
 
-    QLineEdit passwordEdit(&dlg);
-    passwordEdit.setEchoMode(QLineEdit::Password);
-    passwordEdit.setPlaceholderText("Введите пароль");
+    auto *passwordEdit = new QLineEdit(&dlg);
+    passwordEdit->setEchoMode(QLineEdit::Password);
+    passwordEdit->setPlaceholderText("Введите пароль");
+    QWidget *passwordRow = makePasswordFieldWithToggle(&dlg, passwordEdit);
 
     QPushButton registerBtn("Регистрация (Клиент / Мастер)", &dlg);
     registerBtn.setObjectName("primaryBtn");
     registerBtn.setCursor(Qt::PointingHandCursor);
 
     form.addRow("Логин / Email *:", &loginEdit);
-    form.addRow("Пароль *:", &passwordEdit);
+    form.addRow("Пароль *:", passwordRow);
     form.addRow("", &registerBtn);
 
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
@@ -366,14 +417,14 @@ bool MainWindow::showLoginDialog(bool allowCancel) {
         QString registeredLogin;
         if (showRegistrationDialog(&dlg, &registeredLogin)) {
             loginEdit.setText(registeredLogin);
-            passwordEdit.clear();
-            passwordEdit.setFocus();
+            passwordEdit->clear();
+            passwordEdit->setFocus();
         }
     });
 
     connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
         const QString login = loginEdit.text().trimmed();
-        const QString password = passwordEdit.text();
+        const QString password = passwordEdit->text();
 
         if (!isValidLogin(login)) {
             QMessageBox::warning(&dlg, "Ошибка валидации",
@@ -387,7 +438,7 @@ bool MainWindow::showLoginDialog(bool allowCancel) {
         }
 
         if (login.compare(kAdminLogin, Qt::CaseInsensitive) == 0) {
-            if (password != kAdminPassword) {
+            if (!verifyPassword(password, adminPasswordHash())) {
                 QMessageBox::warning(&dlg, "Ошибка авторизации", "Неверный пароль администратора.");
                 return;
             }
@@ -400,7 +451,14 @@ bool MainWindow::showLoginDialog(bool allowCancel) {
         }
 
         for (const auto &acc : registeredAccounts) {
-            if (acc.login.compare(login, Qt::CaseInsensitive) == 0 && acc.password == password) {
+            if (acc.login.compare(login, Qt::CaseInsensitive) == 0 &&
+                verifyPassword(password, acc.password)) {
+                if (acc.role == UserRole::SPECIALIST && !acc.isApproved) {
+                    QMessageBox::warning(&dlg, "Ожидание подтверждения",
+                                         "Ваш аккаунт мастера ещё не подтверждён администратором. Обратитесь к администратору для активации профиля.");
+                    return;
+                }
+
                 currentRole = acc.role;
                 currentUserLabel = acc.fullName.isEmpty() ? acc.login : acc.fullName;
                 if (acc.role == UserRole::CLIENT) {
@@ -440,33 +498,21 @@ void MainWindow::applyRolePermissions() {
     };
 
     setTabVisible(0, isAdmin || isClient);
-    setTabVisible(1, isAdmin);
+    setTabVisible(1, isAdmin || isClient);
     setTabVisible(2, isAdmin);
-    setTabVisible(3, isAdmin || isSpecialist);
-    setTabVisible(4, isAdmin);
-    setTabVisible(5, isAdmin || isSpecialist);
+    setTabVisible(3, isAdmin);
+    setTabVisible(4, isAdmin || isSpecialist);
+    setTabVisible(5, isAdmin);
+    setTabVisible(6, isAdmin || isSpecialist);
 
     addClientBtn->setVisible(isAdmin);
-    editClientBtn->setVisible(isAdmin);
-    deleteClientBtn->setVisible(isAdmin);
-
     addSpecialistBtn->setVisible(isAdmin);
-    editSpecialistBtn->setVisible(isAdmin);
-    deleteSpecialistBtn->setVisible(isAdmin);
-
     addWorkplaceBtn->setVisible(isAdmin);
-    editWorkplaceBtn->setVisible(isAdmin);
-    deleteWorkplaceBtn->setVisible(isAdmin);
-
-    syncServiceActionButtons();
+    addServiceBtn->setVisible(isAdmin || isSpecialist);
 
     clientComboBox->setEnabled(isAdmin);
     serviceComboBox->setEnabled(isAdmin || isClient);
     resetBookingSecondStage();
-
-    confirmApptBtn->setVisible(isAdmin);
-    completeApptBtn->setVisible(isAdmin);
-    cancelApptBtn->setVisible(isAdmin || isClient);
 
     exportReportBtn->setEnabled(isAdmin);
 
@@ -477,13 +523,11 @@ void MainWindow::applyRolePermissions() {
         }
     }
 
-    updateBonusSpinBoxRange();
-
     int targetTab = 0;
     if (isClient) {
         targetTab = 0;
     } else if (isSpecialist) {
-        targetTab = 3;
+        targetTab = 4;
     } else {
         targetTab = 0;
     }
@@ -492,13 +536,19 @@ void MainWindow::applyRolePermissions() {
         targetBtn->setChecked(true);
     }
     mainStackedWidget->setCurrentIndex(targetTab);
-    if (targetTab == 5) {
+    if (targetTab == 4) {
+        updateServicesTable();
+    }
+    if (targetTab == 6) {
         onRefreshReportPreview();
     }
     if (targetTab == 0) {
-        updateAppointmentsTable();
         populateAvailableTimeSlots(false);
     }
+    if (targetTab == 1) {
+        updateAppointmentsTable();
+    }
+    fitAllTables();
 }
 
 void MainWindow::onSwitchRoleClicked() {

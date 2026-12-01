@@ -17,18 +17,23 @@ private:
     std::vector<TimeSlot> reservations;
 
     std::string specializationRequired;
+    int maxSpecialists = 1;
 
 public:
     Workplace(int id,
               int cabinetNumber,
               const std::string& type,
-              const std::string& specRequired);
+              const std::string& specRequired,
+              int maxSpecialists = 1);
 
     int getId() const;
     int getCabinetNumber() const;
 
     std::string getType() const;
     std::string getSpecializationRequired() const;
+
+    int getMaxSpecialists() const;
+    void setMaxSpecialists(int maxSpecs);
 
     std::vector<std::string> getEquipment() const;
 

@@ -437,7 +437,8 @@ bool SalonManager::specialistOwnsService(int specialistId, int serviceId) const
 std::shared_ptr<Workplace> SalonManager::addWorkplace(
     int cabinetNumber,
     const QString& type,
-    const QString& specializationRequired)
+    const QString& specializationRequired,
+    int maxSpecialists)
 {
     if (cabinetNumber <= 0) {
         throw InvalidDataException("Номер кабинета должен быть положительным");
@@ -448,6 +449,10 @@ std::shared_ptr<Workplace> SalonManager::addWorkplace(
 
     if (typeStr.empty()) {
         throw InvalidDataException("Тип рабочего места не может быть пустым");
+    }
+
+    if (maxSpecialists <= 0) {
+        throw InvalidDataException("Максимальное число мастеров должно быть положительным");
     }
 
     for (const auto& workplace : data.workplaces) {
@@ -460,12 +465,15 @@ std::shared_ptr<Workplace> SalonManager::addWorkplace(
         nextWorkplaceId++,
         cabinetNumber,
         typeStr,
-        specializationStr);
+        specializationStr,
+        maxSpecialists);
 
     data.workplaces.push_back(workplace);
     engine->addWorkplace(workplace);
 
-    logAction(QString("Добавлено рабочее место: кабинет %1").arg(cabinetNumber));
+    logAction(QString("Добавлено рабочее место: кабинет %1 (макс. мастеров: %2)")
+                  .arg(cabinetNumber)
+                  .arg(maxSpecialists));
     return workplace;
 }
 
@@ -473,7 +481,8 @@ bool SalonManager::editWorkplace(
     int id,
     int cabinetNumber,
     const QString& type,
-    const QString& specializationRequired)
+    const QString& specializationRequired,
+    int maxSpecialists)
 {
     if (cabinetNumber <= 0) {
         throw InvalidDataException("Номер кабинета должен быть положительным");
@@ -484,6 +493,10 @@ bool SalonManager::editWorkplace(
 
     if (typeStr.empty()) {
         throw InvalidDataException("Тип рабочего места не может быть пустым");
+    }
+
+    if (maxSpecialists <= 0) {
+        throw InvalidDataException("Максимальное число мастеров должно быть положительным");
     }
 
     for (const auto& workplace : data.workplaces) {
@@ -502,13 +515,17 @@ bool SalonManager::editWorkplace(
         id,
         cabinetNumber,
         typeStr,
-        specializationStr);
+        specializationStr,
+        maxSpecialists);
 
     *it = replacement;
     rebuildEngine();
     restoreReservations();
 
-    logAction(QString("Изменён кабинет ID=%1 (№%2)").arg(id).arg(cabinetNumber));
+    logAction(QString("Изменён кабинет ID=%1 (№%2, макс. мастеров: %3)")
+                  .arg(id)
+                  .arg(cabinetNumber)
+                  .arg(maxSpecialists));
     return true;
 }
 

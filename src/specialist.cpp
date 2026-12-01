@@ -31,8 +31,6 @@ Specialist::Specialist(
             "Процент зарплаты должен находиться от 0 до 1");
     }
 
-    // Расписание создаётся пустым.
-    // Рабочие дни будут добавляться по необходимости.
     schedule = std::make_shared<Schedule>(this);
 }
 
@@ -80,20 +78,21 @@ bool Specialist::removeService(int serviceId)
 std::vector<std::shared_ptr<Service>>
 Specialist::getServices() const
 {
-    return services;
+    std::vector<std::shared_ptr<Service>> result;
+    result.reserve(services.size());
+    for (const auto& service : services)
+    {
+        if (service)
+            result.push_back(service);
+    }
+    return result;
 }
 
 bool Specialist::providesService(const Service& service) const
 {
-    // Основное правило — совпадение специализации.
     if (specialization != service.getCategory())
         return false;
 
-    // Если мастер имеет список назначенных услуг,
-    // услуга должна находиться в этом списке.
-    //
-    // Если список пуст, разрешаем услуги своей
-    // специализации. Это удобно для старых данных.
     if (services.empty())
         return true;
 

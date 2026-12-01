@@ -4,6 +4,7 @@
 #include <sstream>
 #include <iostream>
 #include <ctime>
+#include <algorithm>
 
 namespace {
 
@@ -21,7 +22,7 @@ std::tm safeLocalTime(std::time_t value) {
 
 std::string StorageManager::trim(const std::string& str) {
     const size_t first = str.find_first_not_of(" \t\n\r");
-    if (std::string::npos == first) return "";
+    if (std::string::npos == first) return std::string();
     const size_t last = str.find_last_not_of(" \t\n\r");
     return str.substr(first, (last - first + 1));
 }
@@ -34,7 +35,7 @@ std::vector<std::string> StorageManager::split(const std::string& str, char deli
         tokens.push_back(trim(token));
     }
     if (!str.empty() && str.back() == delimiter) {
-        tokens.push_back("");
+        tokens.push_back(std::string());
     }
     return tokens;
 }
@@ -93,6 +94,7 @@ void StorageManager::saveState(const std::string& filename, const SalonData& dat
 void StorageManager::saveClients(std::ofstream& ofs, const SalonData& data) {
     ofs << SEC_CLIENTS << "\n";
     for (const auto& c : data.clients) {
+        if (!c) continue;
         ofs << c->getId() << "|" << c->getName() << "|" << c->getPhone() << "|"
             << c->getEmail() << "|" << c->getBonusPoints() << "|"
             << c->getPreferredSpecialistId() << "\n";
@@ -102,16 +104,25 @@ void StorageManager::saveClients(std::ofstream& ofs, const SalonData& data) {
 void StorageManager::saveSpecialists(std::ofstream& ofs, const SalonData& data) {
     ofs << SEC_SPECIALISTS << "\n";
     for (const auto& s : data.specialists) {
+        if (!s) continue;
+        std::string serviceIdsStr;
+        const auto assignedServices = s->getServices();
+        for (size_t idx = 0; idx < assignedServices.size(); ++idx) {
+            if (!assignedServices[idx]) continue;
+            if (!serviceIdsStr.empty()) serviceIdsStr += ",";
+            serviceIdsStr += std::to_string(assignedServices[idx]->getId());
+        }
         ofs << s->getId() << "|" << s->getName() << "|" << s->getPhone() << "|"
             << s->getEmail() << "|" << s->getSpecialization() << "|"
             << s->getRating() << "|" << s->getReviewsCount() << "|"
-            << (s->isActive() ? 1 : 0) << "\n";
+            << (s->isActive() ? 1 : 0) << "|" << serviceIdsStr << "\n";
     }
 }
 
 void StorageManager::saveServices(std::ofstream& ofs, const SalonData& data) {
     ofs << SEC_SERVICES << "\n";
     for (const auto& s : data.services) {
+        if (!s) continue;
         ofs << s->getId() << "|" << s->getName() << "|" << s->getCategory() << "|"
             << s->getPrice() << "|" << s->getDuration() << "|"
             << s->getDescription() << "\n";
@@ -121,18 +132,26 @@ void StorageManager::saveServices(std::ofstream& ofs, const SalonData& data) {
 void StorageManager::saveWorkplaces(std::ofstream& ofs, const SalonData& data) {
     ofs << SEC_WORKPLACES << "\n";
     for (const auto& w : data.workplaces) {
+        if (!w) continue;
         ofs << w->getId() << "|" << w->getCabinetNumber() << "|"
-            << w->getType() << "|" << w->getSpecializationRequired() << "\n";
+            << w->getType() << "|" << w->getSpecializationRequired() << "|"
+            << w->getMaxSpecialists() << "\n";
     }
 }
 
 void StorageManager::saveAppointments(std::ofstream& ofs, const SalonData& data) {
     ofs << SEC_APPOINTMENTS << "\n";
     for (const auto& a : data.appointments) {
+        if (!a) continue;
+
         int clientId  = a->getClient() ? a->getClient()->getId() : -1;
         int specId    = a->getSpecialist() ? a->getSpecialist()->getId() : -1;
         int serviceId = a->getService() ? a->getService()->getId() : -1;
         int cabNum    = a->getWorkplace() ? a->getWorkplace()->getCabinetNumber() : -1;
+
+        if (clientId <= 0 || specId <= 0 || serviceId <= 0 || cabNum <= 0) {
+            continue;
+        }
 
         ofs << a->getId() << "|" << clientId << "|" << specId << "|"
             << serviceId << "|" << cabNum << "|" << a->getDateTime() << "|"
@@ -153,6 +172,7 @@ void StorageManager::loadState(const std::string& filename, SalonData& data) {
     data.workplaces.clear();
     data.appointments.clear();
 
+    std::vector<std::pair<int, std::string>> pendingSpecialistServices;
     std::string line, currentSection;
 
     while (std::getline(ifs, line)) {
@@ -167,7 +187,12 @@ void StorageManager::loadState(const std::string& filename, SalonData& data) {
 
         try {
             if      (currentSection == SEC_CLIENTS)      loadClientLine(data, tokens);
-            else if (currentSection == SEC_SPECIALISTS)  loadSpecialistLine(data, tokens);
+            else if (currentSection == SEC_SPECIALISTS) {
+                loadSpecialistLine(data, tokens);
+                if (tokens.size() >= 9 && !tokens[8].empty()) {
+                    pendingSpecialistServices.emplace_back(std::stoi(tokens[0]), tokens[8]);
+                }
+            }
             else if (currentSection == SEC_SERVICES)     loadServiceLine(data, tokens);
             else if (currentSection == SEC_WORKPLACES)   loadWorkplaceLine(data, tokens);
             else if (currentSection == SEC_APPOINTMENTS) loadAppointmentLine(data, tokens);
@@ -175,6 +200,25 @@ void StorageManager::loadState(const std::string& filename, SalonData& data) {
             std::cerr << "Ошибка при загрузке строки: " << line
                       << "\nПричина: " << e.what() << std::endl;
             throw;
+        }
+    }
+
+    for (const auto& entry : pendingSpecialistServices) {
+        const int specIdx = findSpecialistIndex(data, entry.first);
+        if (specIdx < 0) continue;
+        auto spec = data.specialists[specIdx];
+        if (!spec) continue;
+
+        std::stringstream ss(entry.second);
+        std::string idToken;
+        while (std::getline(ss, idToken, ',')) {
+            const std::string trimmedId = trim(idToken);
+            if (trimmedId.empty()) continue;
+            const int svcId = std::stoi(trimmedId);
+            const int svcIdx = findServiceIndex(data, svcId);
+            if (svcIdx >= 0 && data.services[svcIdx]) {
+                spec->addService(data.services[svcIdx]);
+            }
         }
     }
 }
@@ -198,7 +242,7 @@ void StorageManager::loadSpecialistLine(SalonData& data, const std::vector<std::
 
 void StorageManager::loadServiceLine(SalonData& data, const std::vector<std::string>& t) {
     if (t.size() < 5) throw SalonException("Некорректная строка услуги");
-    std::string desc = (t.size() >= 6) ? t[5] : "";
+    std::string desc = (t.size() >= 6) ? t[5] : std::string();
     auto service = std::make_shared<Service>(
         std::stoi(t[0]), t[1], t[2], std::stod(t[3]), std::stoi(t[4]), desc);
     data.services.push_back(service);
@@ -208,8 +252,12 @@ void StorageManager::loadWorkplaceLine(SalonData& data, const std::vector<std::s
     if (t.size() < 4) {
         throw SalonException("Некорректная строка рабочего места");
     }
+    int maxSpecs = 1;
+    if (t.size() >= 5 && !t[4].empty()) {
+        maxSpecs = std::max(1, std::stoi(t[4]));
+    }
     auto wp = std::make_shared<Workplace>(
-        std::stoi(t[0]), std::stoi(t[1]), t[2], t[3]);
+        std::stoi(t[0]), std::stoi(t[1]), t[2], t[3], maxSpecs);
     data.workplaces.push_back(wp);
 }
 
@@ -223,6 +271,10 @@ void StorageManager::loadAppointmentLine(SalonData& data, const std::vector<std:
     int cabNum    = std::stoi(t[4]);
     std::time_t dt = static_cast<std::time_t>(std::stoll(t[5]));
     Status status = static_cast<Status>(std::stoi(t[6]));
+
+    if (cabNum == -1 && data.workplaces.empty()) {
+        return;
+    }
 
     int clientIdx  = findClientIndex(data, clientId);
     int specIdx    = findSpecialistIndex(data, specId);
@@ -302,6 +354,7 @@ void StorageManager::generateReport(const std::string& reportFilename, const Sal
 void StorageManager::reportClients(std::ofstream& ofs, const SalonData& data) {
     ofs << "--- КЛИЕНТЫ ---\n";
     for (const auto& c : data.clients) {
+        if (!c) continue;
         ofs << "Клиент #" << c->getId() << ": " << c->getName()
             << " | Тел: " << c->getPhone()
             << " | Бонусы: " << c->getBonusPoints() << "\n";
@@ -312,6 +365,7 @@ void StorageManager::reportClients(std::ofstream& ofs, const SalonData& data) {
 void StorageManager::reportSpecialists(std::ofstream& ofs, const SalonData& data) {
     ofs << "--- СПЕЦИАЛИСТЫ ---\n";
     for (const auto& s : data.specialists) {
+        if (!s) continue;
         ofs << "Мастер #" << s->getId() << ": " << s->getName()
             << " | Специализация: " << s->getSpecialization()
             << " | Рейтинг: " << s->getRating() << "\n";
@@ -322,6 +376,7 @@ void StorageManager::reportSpecialists(std::ofstream& ofs, const SalonData& data
 void StorageManager::reportServices(std::ofstream& ofs, const SalonData& data) {
     ofs << "--- УСЛУГИ ---\n";
     for (const auto& s : data.services) {
+        if (!s) continue;
         ofs << "Услуга #" << s->getId() << ": " << s->getName()
             << " | Категория: " << s->getCategory()
             << " | Цена: " << s->getPrice() << " BYN"
@@ -333,6 +388,7 @@ void StorageManager::reportServices(std::ofstream& ofs, const SalonData& data) {
 void StorageManager::reportAppointments(std::ofstream& ofs, const SalonData& data) {
     ofs << "--- ЗАПИСИ ---\n";
     for (const auto& a : data.appointments) {
+        if (!a) continue;
         ofs << "Запись #" << a->getId()
             << " | Клиент: " << (a->getClient() ? a->getClient()->getName() : "Нет")
             << " | Услуга: " << (a->getService() ? a->getService()->getName() : "Нет")

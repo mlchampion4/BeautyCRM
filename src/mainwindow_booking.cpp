@@ -5,10 +5,19 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFont>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTime>
+#include <QWidget>
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -18,41 +27,74 @@
 
 using namespace salon_ui;
 
-void MainWindow::updateBonusSpinBoxRange() {
-    if (!bonusSpinBox) return;
+namespace {
 
-    int maxBonuses = 0;
-    if (clientComboBox && clientComboBox->count() > 0) {
-        const int clientId = clientComboBox->currentData().toInt();
-        if (auto client = manager->getClient(clientId)) {
-            maxBonuses = std::max(0, client->getBonusPoints());
+int workplaceCapacity(const std::shared_ptr<Workplace>& wp) {
+    if (!wp) return 0;
+    return std::max(1, wp->getMaxSpecialists());
+}
+
+int occupiedSlotsInWorkplace(const std::shared_ptr<Workplace>& wp,
+                             const SalonManager *manager,
+                             qint64 startSec,
+                             qint64 endSec) {
+    if (!wp) return 0;
+
+    int count = 0;
+    if (manager) {
+        const std::time_t s = static_cast<std::time_t>(startSec);
+        const std::time_t e = static_cast<std::time_t>(endSec);
+        for (const auto& appt : manager->getData().appointments) {
+            if (!appt || appt->getStatus() == Status::CANCELLED) continue;
+            if (!appt->getWorkplace() || appt->getWorkplace()->getId() != wp->getId()) continue;
+
+            const qint64 aStart = static_cast<qint64>(appt->getDateTime());
+            const int durMin = appt->getService() ? std::max(1, appt->getService()->getDuration()) : 30;
+            const qint64 aEnd = aStart + static_cast<qint64>(durMin) * 60;
+
+            if (aStart < static_cast<qint64>(e) && aEnd > static_cast<qint64>(s)) {
+                ++count;
+            }
         }
     }
 
-    const int serviceId = selectedFinalServiceId();
-    if (auto service = manager->getService(serviceId)) {
-        const int serviceCostInt = std::max(0, static_cast<int>(std::floor(service->getPrice() + 1e-9)));
-        maxBonuses = std::min(maxBonuses, serviceCostInt);
+    if (count == 0 && wp->isOccupied(static_cast<std::time_t>(startSec),
+                                     static_cast<std::time_t>(endSec))) {
+        return workplaceCapacity(wp);
     }
 
-    const bool oldBlock = bonusSpinBox->blockSignals(true);
-    bonusSpinBox->setRange(0, maxBonuses);
-    if (bonusSpinBox->value() > maxBonuses) {
-        bonusSpinBox->setValue(maxBonuses);
+    return count;
+}
+
+bool hasCapacityInMatchingWorkplace(const SalonManager *manager,
+                                    const std::shared_ptr<Specialist>& spec,
+                                    qint64 startSec,
+                                    qint64 endSec) {
+    if (!manager || !spec) return false;
+
+    for (const auto& wp : manager->getData().workplaces) {
+        if (!wp || !wp->matchesSpecialization(spec->getSpecialization())) {
+            continue;
+        }
+        const int cap = workplaceCapacity(wp);
+        const int busy = occupiedSlotsInWorkplace(wp, manager, startSec, endSec);
+        if (busy < cap) {
+            return true;
+        }
     }
-    bonusSpinBox->setEnabled(maxBonuses > 0);
-    bonusSpinBox->blockSignals(oldBlock);
+
+    return false;
+}
+
 }
 
 void MainWindow::resetBookingSecondStage() {
     serviceConfirmedForBudget = false;
     currentCandidates.clear();
-    candidatesTable->setRowCount(0);
-
-    if (confirmServiceBtn) {
-        confirmServiceBtn->setEnabled(serviceComboBox && serviceComboBox->count() > 0);
-        confirmServiceBtn->setText("Подтвердить процедуру");
+    if (candidatesTable) {
+        candidatesTable->setRowCount(0);
     }
+
     if (budgetSpinBox) {
         budgetSpinBox->setEnabled(false);
     }
@@ -65,11 +107,6 @@ void MainWindow::resetBookingSecondStage() {
     if (findCandidatesBtn) {
         findCandidatesBtn->setEnabled(false);
     }
-    if (confirmBookingBtn) {
-        confirmBookingBtn->setEnabled(false);
-    }
-
-    updateBonusSpinBoxRange();
 }
 
 void MainWindow::onUpdateServiceOptionsByBudget() {
@@ -77,9 +114,6 @@ void MainWindow::onUpdateServiceOptionsByBudget() {
 
     currentCandidates.clear();
     candidatesTable->setRowCount(0);
-    if (confirmBookingBtn) {
-        confirmBookingBtn->setEnabled(false);
-    }
 
     const int prevOptionId = serviceOptionComboBox->currentData().toInt();
     const bool oldBlock = serviceOptionComboBox->blockSignals(true);
@@ -89,7 +123,6 @@ void MainWindow::onUpdateServiceOptionsByBudget() {
         serviceOptionComboBox->setEnabled(false);
         if (findCandidatesBtn) findCandidatesBtn->setEnabled(false);
         serviceOptionComboBox->blockSignals(oldBlock);
-        updateBonusSpinBoxRange();
         return;
     }
 
@@ -101,7 +134,6 @@ void MainWindow::onUpdateServiceOptionsByBudget() {
         serviceOptionComboBox->setEnabled(false);
         if (findCandidatesBtn) findCandidatesBtn->setEnabled(false);
         serviceOptionComboBox->blockSignals(oldBlock);
-        updateBonusSpinBoxRange();
         return;
     }
 
@@ -159,7 +191,6 @@ void MainWindow::onUpdateServiceOptionsByBudget() {
     }
 
     serviceOptionComboBox->blockSignals(oldBlock);
-    updateBonusSpinBoxRange();
 }
 
 int MainWindow::selectedFinalServiceId() const {
@@ -173,16 +204,18 @@ int MainWindow::selectedFinalServiceId() const {
     return serviceComboBox ? serviceComboBox->currentData().toInt() : -1;
 }
 
-void MainWindow::onConfirmServiceStageClicked() {
+void MainWindow::onServiceSelectionChanged() {
     if (currentRole != UserRole::ADMIN && currentRole != UserRole::CLIENT) {
-        QMessageBox::warning(this, "Доступ запрещён", "Оформлять запись могут только клиент и администратор.");
+        resetBookingSecondStage();
+        populateAvailableTimeSlots(false);
         return;
     }
 
-    const int serviceId = serviceComboBox->currentData().toInt();
+    const int serviceId = serviceComboBox ? serviceComboBox->currentData().toInt() : -1;
     auto service = manager->getService(serviceId);
     if (!service) {
-        QMessageBox::warning(this, "Выбор процедуры", "Выберите процедуру из списка.");
+        resetBookingSecondStage();
+        populateAvailableTimeSlots(false);
         return;
     }
 
@@ -198,17 +231,13 @@ void MainWindow::onConfirmServiceStageClicked() {
     budgetSpinBox->blockSignals(oldBlock);
 
     budgetSpinBox->setEnabled(true);
-    confirmServiceBtn->setText("Процедура выбрана ✓");
-
     onUpdateServiceOptionsByBudget();
     populateAvailableTimeSlots(false);
-    statusBar()->showMessage(
-        QString("Процедура «%1» выбрана. Укажите макс. цену, выберите вариант и нажмите «Подобрать свободные варианты»")
-            .arg(QString::fromStdString(service->getName())),
-        5000);
 }
 
 void MainWindow::updateAppointmentsTable() {
+    if (!appointmentsTable) return;
+
     const auto& allAppts = manager->getData().appointments;
     std::vector<std::shared_ptr<Appointment>> visibleAppts;
     visibleAppts.reserve(allAppts.size());
@@ -223,12 +252,15 @@ void MainWindow::updateAppointmentsTable() {
         visibleAppts.push_back(a);
     }
 
+    appointmentsTable->setRowCount(0);
     appointmentsTable->setRowCount(static_cast<int>(visibleAppts.size()));
 
     for (int i = 0; i < static_cast<int>(visibleAppts.size()); ++i) {
         const auto& a = visibleAppts[i];
-        auto *idItem = new QTableWidgetItem(QString::number(a->getId()));
-        idItem->setData(Qt::UserRole, a->getId());
+        const int apptId = a->getId();
+
+        auto *idItem = new QTableWidgetItem(QString::number(apptId));
+        idItem->setData(Qt::UserRole, apptId);
         idItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
         QString dtStr = QDateTime::fromSecsSinceEpoch(a->getDateTime()).toString("dd.MM.yyyy HH:mm");
@@ -257,9 +289,59 @@ void MainWindow::updateAppointmentsTable() {
         appointmentsTable->setItem(i, 4, new QTableWidgetItem(specStr));
         appointmentsTable->setItem(i, 5, new QTableWidgetItem(cabStr));
         appointmentsTable->setItem(i, 6, statusItem);
+
+        auto *actionsWidget = new QWidget(appointmentsTable);
+        auto *actionsLayout = new QHBoxLayout(actionsWidget);
+        actionsLayout->setContentsMargins(2, 2, 2, 2);
+        actionsLayout->setSpacing(4);
+
+        const Status st = a->getStatus();
+
+        if (currentRole == UserRole::ADMIN) {
+            if (st == Status::PENDING) {
+                auto *btnConfirm = new QPushButton("Подтвердить", actionsWidget);
+                btnConfirm->setObjectName("primaryBtn");
+                btnConfirm->setCursor(Qt::PointingHandCursor);
+                connect(btnConfirm, &QPushButton::clicked, this, [this, apptId]() {
+                    onConfirmAppointmentById(apptId);
+                });
+                actionsLayout->addWidget(btnConfirm);
+            }
+            if (st == Status::CONFIRMED) {
+                auto *btnComplete = new QPushButton("Завершить", actionsWidget);
+                btnComplete->setObjectName("successBtn");
+                btnComplete->setCursor(Qt::PointingHandCursor);
+                connect(btnComplete, &QPushButton::clicked, this, [this, apptId]() {
+                    onCompleteAppointmentById(apptId);
+                });
+                actionsLayout->addWidget(btnComplete);
+            }
+            if (st != Status::COMPLETED && st != Status::CANCELLED) {
+                auto *btnCancel = new QPushButton("Отменить", actionsWidget);
+                btnCancel->setObjectName("dangerBtn");
+                btnCancel->setCursor(Qt::PointingHandCursor);
+                connect(btnCancel, &QPushButton::clicked, this, [this, apptId]() {
+                    onCancelAppointmentById(apptId);
+                });
+                actionsLayout->addWidget(btnCancel);
+            }
+        } else if (currentRole == UserRole::CLIENT) {
+            if (st != Status::COMPLETED && st != Status::CANCELLED) {
+                auto *btnCancel = new QPushButton("Отменить", actionsWidget);
+                btnCancel->setObjectName("dangerBtn");
+                btnCancel->setCursor(Qt::PointingHandCursor);
+                connect(btnCancel, &QPushButton::clicked, this, [this, apptId]() {
+                    onCancelAppointmentById(apptId);
+                });
+                actionsLayout->addWidget(btnCancel);
+            }
+        }
+
+        actionsLayout->addStretch();
+        appointmentsTable->setCellWidget(i, 7, actionsWidget);
     }
 
-    fitColumnsToTable(appointmentsTable, {55, 145, 175, 190, 155, 100, 230}, {0, 2, 3, 3, 2, 1, 2});
+    fitColumnsToTable(appointmentsTable, {42, 115, 120, 130, 120, 72, 135, 165}, {1, 2, 2, 2, 2, 1, 2, 2});
 }
 
 void MainWindow::updateBookingCombos() {
@@ -271,7 +353,9 @@ void MainWindow::updateBookingCombos() {
     const bool oldClientBlock = clientComboBox->blockSignals(true);
     clientComboBox->clear();
     for (const auto& c : manager->getData().clients) {
-        clientComboBox->addItem(QString::fromStdString(c->getName()), c->getId());
+        if (c) {
+            clientComboBox->addItem(QString::fromStdString(c->getName()), c->getId());
+        }
     }
     int cIdx = clientComboBox->findData(prevClientId);
     if (cIdx >= 0) clientComboBox->setCurrentIndex(cIdx);
@@ -280,7 +364,9 @@ void MainWindow::updateBookingCombos() {
     const bool oldServiceBlock = serviceComboBox->blockSignals(true);
     serviceComboBox->clear();
     for (const auto& s : manager->getData().services) {
-        serviceComboBox->addItem(QString::fromStdString(s->getName()), s->getId());
+        if (s) {
+            serviceComboBox->addItem(QString::fromStdString(s->getName()), s->getId());
+        }
     }
     int sIdx = serviceComboBox->findData(prevServiceId);
     if (sIdx >= 0) serviceComboBox->setCurrentIndex(sIdx);
@@ -307,7 +393,7 @@ void MainWindow::populateAvailableTimeSlots(bool showEmptyWarning) {
 
     const std::time_t dayRef = static_cast<std::time_t>(
         QDateTime(chosenDate, QTime(12, 0)).toSecsSinceEpoch());
-    const qint64 durationSec = static_cast<qint64>(service->getDuration()) * 60;
+    const qint64 durationSec = static_cast<qint64>(std::max(1, service->getDuration())) * 60;
     const qint64 stepSec = static_cast<qint64>(kSlotStepMinutes) * 60;
     const qint64 nowSec = QDateTime::currentDateTime().toSecsSinceEpoch();
 
@@ -343,19 +429,8 @@ void MainWindow::populateAvailableTimeSlots(bool showEmptyWarning) {
 
             while (startCandidate + durationSec <= slotEnd) {
                 const qint64 endCandidate = startCandidate + durationSec;
-                bool hasFreeWorkplace = false;
 
-                for (const auto& wp : manager->getData().workplaces) {
-                    if (wp &&
-                        wp->matchesSpecialization(spec->getSpecialization()) &&
-                        !wp->isOccupied(static_cast<std::time_t>(startCandidate),
-                                        static_cast<std::time_t>(endCandidate))) {
-                        hasFreeWorkplace = true;
-                        break;
-                    }
-                }
-
-                if (hasFreeWorkplace) {
+                if (hasCapacityInMatchingWorkplace(manager, spec, startCandidate, endCandidate)) {
                     uniqueStartEpochs.insert(startCandidate);
                 }
 
@@ -406,8 +481,8 @@ void MainWindow::onFindCandidatesClicked() {
     }
 
     if (!serviceConfirmedForBudget) {
-        QMessageBox::information(this, "Шаг 1: выбор процедуры",
-                                 "Сначала выберите процедуру и нажмите «Подтвердить процедуру».");
+        QMessageBox::information(this, "Выбор процедуры",
+                                 "Выберите процедуру из списка.");
         return;
     }
 
@@ -433,10 +508,13 @@ void MainWindow::onFindCandidatesClicked() {
 
     try {
         currentCandidates = manager->findBookingCandidates(clientId, serviceId, dt, budget);
+        candidatesTable->setRowCount(0);
         candidatesTable->setRowCount(static_cast<int>(currentCandidates.size()));
 
         for (int i = 0; i < static_cast<int>(currentCandidates.size()); ++i) {
             const auto& c = currentCandidates[i];
+            if (!c.specialist || !c.workplace) continue;
+
             auto *ratingItem = new QTableWidgetItem(QString::number(c.specialist->getRating(), 'f', 1));
             ratingItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
@@ -451,130 +529,194 @@ void MainWindow::onFindCandidatesClicked() {
             candidatesTable->setItem(i, 3, new QTableWidgetItem(
                                                QString("Кабинет %1").arg(c.workplace->getCabinetNumber())));
             candidatesTable->setItem(i, 4, scoreItem);
+
+            auto *actionsWidget = new QWidget(candidatesTable);
+            auto *actionsLayout = new QHBoxLayout(actionsWidget);
+            actionsLayout->setContentsMargins(4, 2, 4, 2);
+            actionsLayout->setSpacing(6);
+
+            auto *btnBook = new QPushButton("Забронировать", actionsWidget);
+            btnBook->setObjectName("successBtn");
+            btnBook->setCursor(Qt::PointingHandCursor);
+            const int targetRow = i;
+            connect(btnBook, &QPushButton::clicked, this, [this, targetRow]() {
+                onBookCandidateAtRow(targetRow);
+            });
+
+            actionsLayout->addWidget(btnBook);
+            actionsLayout->addStretch();
+            candidatesTable->setCellWidget(i, 5, actionsWidget);
         }
 
-        fitColumnsToTable(candidatesTable, {190, 170, 105, 130, 145}, {3, 3, 1, 2, 1});
+        fitColumnsToTable(candidatesTable, {140, 130, 80, 95, 100, 130}, {2, 2, 1, 1, 1, 2});
 
         if (!currentCandidates.empty()) {
             candidatesTable->selectRow(0);
-            confirmBookingBtn->setEnabled(true);
             statusBar()->showMessage(
                 QString("Найдено вариантов по цене до %1 BYN: %2")
                     .arg(budget, 0, 'f', 2)
                     .arg(currentCandidates.size()),
                 4000);
         } else {
-            confirmBookingBtn->setEnabled(false);
             QMessageBox::information(this, "Нет свободных окон",
                                      "На выбранное время и максимальную цену не найдено свободных мастеров или кабинетов.");
         }
     } catch (const std::exception& e) {
-        confirmBookingBtn->setEnabled(false);
-        QMessageBox::warning(this, "Ошибка поиска", e.what());
+        QMessageBox::warning(this, "Ошибка поиска", QString::fromUtf8(e.what()));
     }
 }
 
-void MainWindow::onConfirmBookingClicked() {
+void MainWindow::onBookCandidateAtRow(int row) {
     if (currentRole != UserRole::ADMIN && currentRole != UserRole::CLIENT) {
         QMessageBox::warning(this, "Доступ запрещён", "Совершать запись могут только клиент и администратор.");
         return;
     }
 
-    if (!serviceConfirmedForBudget || currentCandidates.empty()) {
+    if (!serviceConfirmedForBudget || row < 0 || row >= static_cast<int>(currentCandidates.size())) {
         QMessageBox::information(this, "Подбор вариантов",
-                                 "Сначала подтвердите процедуру, задайте максимальную цену, выберите вариант и нажмите «Подобрать свободные варианты».");
+                                 "Выберите процедуру, задайте максимальную цену и нажмите «Подобрать свободные варианты».");
         return;
     }
 
-    int row = candidatesTable->currentRow();
-    if (row < 0 || row >= static_cast<int>(currentCandidates.size())) {
-        row = 0;
+    const BookingCandidate chosenCandidate = currentCandidates[row];
+    if (!chosenCandidate.specialist || !chosenCandidate.workplace) {
+        QMessageBox::warning(this, "Ошибка", "Некорректные данные выбранного варианта.");
+        return;
     }
 
-    int clientId = clientComboBox->currentData().toInt();
-    int serviceId = selectedFinalServiceId();
-    double budget = budgetSpinBox->value();
-    int bonusesToSpend = bonusSpinBox->value();
+    const int clientId = clientComboBox->currentData().toInt();
+    const int serviceId = selectedFinalServiceId();
+    const double budget = budgetSpinBox->value();
+
+    auto client = manager->getClient(clientId);
+    auto service = manager->getService(serviceId);
+    if (!client || !service) {
+        QMessageBox::warning(this, "Ошибка", "Не выбран клиент или услуга.");
+        return;
+    }
+
+    int maxBonuses = std::max(0, client->getBonusPoints());
+    const int serviceCostInt = std::max(0, static_cast<int>(std::floor(service->getPrice() + 1e-9)));
+    maxBonuses = std::min(maxBonuses, serviceCostInt);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Оформление записи — Бонусы и комментарий");
+    dlg.setModal(true);
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 460, 260);
+
+    auto *masterInfoLabel = new QLabel(
+        QString("%1 (Каб. %2)")
+            .arg(QString::fromStdString(chosenCandidate.specialist->getName()))
+            .arg(chosenCandidate.workplace->getCabinetNumber()),
+        &dlg);
+
+    auto *priceInfoLabel = new QLabel(
+        QString("%1 BYN (доступно бонусов: %2)")
+            .arg(service->getPrice(), 0, 'f', 2)
+            .arg(client->getBonusPoints()),
+        &dlg);
+
+    auto *dlgBonusSpin = new QSpinBox(&dlg);
+    dlgBonusSpin->setRange(0, maxBonuses);
+    dlgBonusSpin->setValue(0);
+    dlgBonusSpin->setSuffix(" б.");
+    dlgBonusSpin->setEnabled(maxBonuses > 0);
+
+    auto *dlgCommentEdit = new QLineEdit(&dlg);
+    dlgCommentEdit->setPlaceholderText("Пожелания клиента (необязательно)...");
+
+    form.addRow("Мастер и кабинет:", masterInfoLabel);
+    form.addRow("Стоимость:", priceInfoLabel);
+    form.addRow("Списать бонусы:", dlgBonusSpin);
+    form.addRow("Комментарий:", dlgCommentEdit);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    if (auto *okBtn = buttons.button(QDialogButtonBox::Ok)) {
+        okBtn->setText("Забронировать");
+        okBtn->setObjectName("primaryBtn");
+    }
+    form.addRow(&buttons);
+
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    int bonusesToSpend = dlgBonusSpin->value();
+    const QString commentText = dlgCommentEdit->text().trimmed();
 
     try {
-        auto client = manager->getClient(clientId);
-        if (client && bonusesToSpend > client->getBonusPoints()) {
+        if (bonusesToSpend > client->getBonusPoints()) {
             bonusesToSpend = std::max(0, client->getBonusPoints());
         }
 
         auto appt = manager->bookAppointment(
-            clientId, serviceId, currentCandidates[row], budget);
+            clientId, serviceId, chosenCandidate, budget);
 
-        if (bonusesToSpend > 0 && client) {
+        if (bonusesToSpend > 0) {
             if (!appt->applyBonusPoints(bonusesToSpend)) {
                 throw InvalidDataException("Бонусы превышают стоимость услуги");
             }
             client->spendBonusPoints(bonusesToSpend);
         }
 
-        if (!commentLineEdit->text().trimmed().isEmpty()) {
-            appt->setComment(commentLineEdit->text().trimmed().toStdString());
+        if (!commentText.isEmpty()) {
+            appt->setComment(commentText.toStdString());
         }
 
-        commentLineEdit->clear();
-        bonusSpinBox->setValue(0);
-
+        saveAutoSave();
         refreshAllViews();
         QMessageBox::information(this, "Запись создана",
                                  QString("Запись №%1 успешно оформлена!\nИтоговая стоимость: %2 BYN")
                                      .arg(appt->getId())
                                      .arg(appt->calculateFinalCost(), 0, 'f', 2));
     } catch (const std::exception& e) {
-        QMessageBox::warning(this, "Ошибка бронирования", e.what());
+        QMessageBox::warning(this, "Ошибка бронирования", QString::fromUtf8(e.what()));
     }
 }
 
-int MainWindow::selectedAppointmentId() const {
-    return selectedRowId(appointmentsTable);
-}
-
-void MainWindow::onConfirmAppointmentClicked() {
+void MainWindow::onConfirmAppointmentById(int appointmentId) {
     if (currentRole != UserRole::ADMIN) {
         QMessageBox::warning(this, "Доступ запрещён", "Подтверждать записи может только администратор.");
         return;
     }
 
-    int id = selectedAppointmentId();
-    if (id <= 0) {
-        QMessageBox::information(this, "Выбор записи", "Выберите запись в таблице.");
+    if (appointmentId <= 0) {
         return;
     }
 
     try {
-        if (manager->confirmAppointment(id)) {
+        if (manager->confirmAppointment(appointmentId)) {
+            saveAutoSave();
             refreshAllViews();
-            statusBar()->showMessage(QString("Запись №%1 подтверждена").arg(id), 4000);
+            statusBar()->showMessage(QString("Запись №%1 подтверждена").arg(appointmentId), 4000);
         } else {
             QMessageBox::warning(this, "Невозможно", "Подтвердить можно только запись в статусе «Ожидает».");
         }
     } catch (const std::exception& e) {
-        QMessageBox::warning(this, "Ошибка", e.what());
+        QMessageBox::warning(this, "Ошибка", QString::fromUtf8(e.what()));
     }
 }
 
-void MainWindow::onCompleteAppointmentClicked() {
+void MainWindow::onCompleteAppointmentById(int appointmentId) {
     if (currentRole != UserRole::ADMIN) {
         QMessageBox::warning(this, "Доступ запрещён", "Завершать записи может только администратор.");
         return;
     }
 
-    int id = selectedAppointmentId();
-    if (id <= 0) {
-        QMessageBox::information(this, "Выбор записи", "Выберите запись в таблице.");
+    if (appointmentId <= 0) {
         return;
     }
 
     try {
-        auto appt = manager->getAppointment(id);
+        auto appt = manager->getAppointment(appointmentId);
         const double finalCost = appt ? appt->calculateFinalCost() : 0.0;
         const int targetClientId = (appt && appt->getClient()) ? appt->getClient()->getId() : -1;
 
-        if (manager->completeAppointment(id)) {
+        if (manager->completeAppointment(appointmentId)) {
             int earned = 0;
             if (finalCost > 0.0) {
                 earned = std::max(1, static_cast<int>(std::floor(finalCost * 0.05 + 1e-9)));
@@ -587,48 +729,48 @@ void MainWindow::onCompleteAppointmentClicked() {
                 }
             }
 
+            saveAutoSave();
             refreshAllViews();
             statusBar()->showMessage(
                 earned > 0
-                    ? QString("Запись №%1 завершена, начислено бонусов: +%2").arg(id).arg(earned)
-                    : QString("Запись №%1 завершена").arg(id),
+                    ? QString("Запись №%1 завершена, начислено бонусов: +%2").arg(appointmentId).arg(earned)
+                    : QString("Запись №%1 завершена").arg(appointmentId),
                 4000);
         } else {
             QMessageBox::warning(this, "Невозможно",
                                  "Завершить можно только предварительно подтверждённую запись.");
         }
     } catch (const std::exception& e) {
-        QMessageBox::warning(this, "Ошибка", e.what());
+        QMessageBox::warning(this, "Ошибка", QString::fromUtf8(e.what()));
     }
 }
 
-void MainWindow::onCancelAppointmentClicked() {
+void MainWindow::onCancelAppointmentById(int appointmentId) {
     if (currentRole != UserRole::ADMIN && currentRole != UserRole::CLIENT) {
         QMessageBox::warning(this, "Доступ запрещён", "Отменять записи могут только клиент и администратор.");
         return;
     }
 
-    int id = selectedAppointmentId();
-    if (id <= 0) {
-        QMessageBox::information(this, "Выбор записи", "Выберите запись в таблице.");
+    if (appointmentId <= 0) {
         return;
     }
 
     try {
-        auto appt = manager->getAppointment(id);
+        auto appt = manager->getAppointment(appointmentId);
         if (currentRole == UserRole::CLIENT && currentClientId > 0 && appt && appt->getClient() &&
             appt->getClient()->getId() != currentClientId) {
             QMessageBox::warning(this, "Доступ запрещён", "Клиент может отменять только свои записи.");
             return;
         }
 
-        if (manager->cancelAppointment(id)) {
+        if (manager->cancelAppointment(appointmentId)) {
+            saveAutoSave();
             refreshAllViews();
-            statusBar()->showMessage(QString("Запись №%1 отменена, время освобождено").arg(id), 4000);
+            statusBar()->showMessage(QString("Запись №%1 отменена, время освобождено").arg(appointmentId), 4000);
         } else {
             QMessageBox::warning(this, "Невозможно", "Эта запись уже завершена или отменена.");
         }
     } catch (const std::exception& e) {
-        QMessageBox::warning(this, "Ошибка", e.what());
+        QMessageBox::warning(this, "Ошибка", QString::fromUtf8(e.what()));
     }
 }

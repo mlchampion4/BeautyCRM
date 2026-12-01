@@ -39,6 +39,7 @@ public:
         UserRole role = UserRole::CLIENT;
         QString specialization;
         int linkedEntityId = -1;
+        bool isApproved = true;
     };
 
     explicit MainWindow(QWidget *parent = nullptr);
@@ -51,29 +52,30 @@ protected:
 private slots:
     void onSwitchRoleClicked();
     void onRefreshTimeSlotsClicked();
-    void onConfirmServiceStageClicked();
+    void onServiceSelectionChanged();
     void onUpdateServiceOptionsByBudget();
     void onFindCandidatesClicked();
-    void onConfirmBookingClicked();
-    void onConfirmAppointmentClicked();
-    void onCompleteAppointmentClicked();
-    void onCancelAppointmentClicked();
+    void onBookCandidateAtRow(int row);
+    void onConfirmAppointmentById(int appointmentId);
+    void onCompleteAppointmentById(int appointmentId);
+    void onCancelAppointmentById(int appointmentId);
 
     void onAddClientClicked();
-    void onEditClientClicked();
-    void onDeleteClientClicked();
+    void onEditClientById(int clientId);
+    void onDeleteClientById(int clientId);
 
     void onAddSpecialistClicked();
-    void onEditSpecialistClicked();
-    void onDeleteSpecialistClicked();
+    void onApproveSpecialistById(int specialistId);
+    void onEditSpecialistById(int specialistId);
+    void onDeleteSpecialistById(int specialistId);
 
     void onAddServiceClicked();
-    void onEditServiceClicked();
-    void onDeleteServiceClicked();
+    void onEditServiceById(int serviceId);
+    void onDeleteServiceById(int serviceId);
 
     void onAddWorkplaceClicked();
-    void onEditWorkplaceClicked();
-    void onDeleteWorkplaceClicked();
+    void onEditWorkplaceById(int workplaceId);
+    void onDeleteWorkplaceById(int workplaceId);
 
     void onRefreshReportPreview();
     void onSaveClicked();
@@ -83,6 +85,7 @@ private slots:
 private:
     void setupUi();
     QWidget* createBookingPage();
+    QWidget* createAppointmentsPage();
     QWidget* createClientsPage();
     QWidget* createSpecialistsPage();
     QWidget* createServicesPage();
@@ -91,6 +94,7 @@ private:
 
     void applyModernStyle();
     void refreshAllViews();
+    void fitAllTables();
     void updateClientsTable();
     void updateSpecialistsTable();
     void updateServicesTable();
@@ -101,10 +105,8 @@ private:
     void resetBookingSecondStage();
     int selectedFinalServiceId() const;
     QDateTime selectedStartDateTime() const;
-    void updateBonusSpinBoxRange();
 
     int selectedRowId(QTableWidget *table) const;
-    int selectedAppointmentId() const;
 
     void loadAutoSaveIfExists();
     void saveAutoSave();
@@ -119,7 +121,6 @@ private:
     QString roleNameRussian(UserRole role) const;
     QString currentMasterSpecialization() const;
     bool canSpecialistManageService(int serviceId) const;
-    void syncServiceActionButtons();
 
     SalonManager *manager = nullptr;
     QButtonGroup *navButtonGroup = nullptr;
@@ -130,40 +131,25 @@ private:
 
     QComboBox *clientComboBox = nullptr;
     QComboBox *serviceComboBox = nullptr;
-    QPushButton *confirmServiceBtn = nullptr;
     QDateEdit *bookingDateEdit = nullptr;
     QComboBox *timeSlotComboBox = nullptr;
     QDoubleSpinBox *budgetSpinBox = nullptr;
     QComboBox *serviceOptionComboBox = nullptr;
-    QSpinBox *bonusSpinBox = nullptr;
-    QLineEdit *commentLineEdit = nullptr;
     QPushButton *findCandidatesBtn = nullptr;
-    QPushButton *confirmBookingBtn = nullptr;
     QTableWidget *candidatesTable = nullptr;
     QTableWidget *appointmentsTable = nullptr;
-    QPushButton *confirmApptBtn = nullptr;
-    QPushButton *completeApptBtn = nullptr;
-    QPushButton *cancelApptBtn = nullptr;
 
     QTableWidget *clientsTable = nullptr;
     QPushButton *addClientBtn = nullptr;
-    QPushButton *editClientBtn = nullptr;
-    QPushButton *deleteClientBtn = nullptr;
 
     QTableWidget *specialistsTable = nullptr;
     QPushButton *addSpecialistBtn = nullptr;
-    QPushButton *editSpecialistBtn = nullptr;
-    QPushButton *deleteSpecialistBtn = nullptr;
 
     QTableWidget *servicesTable = nullptr;
     QPushButton *addServiceBtn = nullptr;
-    QPushButton *editServiceBtn = nullptr;
-    QPushButton *deleteServiceBtn = nullptr;
 
     QTableWidget *workplacesTable = nullptr;
     QPushButton *addWorkplaceBtn = nullptr;
-    QPushButton *editWorkplaceBtn = nullptr;
-    QPushButton *deleteWorkplaceBtn = nullptr;
 
     QTextEdit *reportTextEdit = nullptr;
     QPushButton *refreshReportBtn = nullptr;
