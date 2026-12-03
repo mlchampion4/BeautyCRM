@@ -156,7 +156,8 @@ QWidget* MainWindow::createBookingPage() {
     };
 
     clientComboBox = new QComboBox(formCard);
-    serviceComboBox = new QComboBox(formCard);
+    categoryComboBox = new QComboBox(formCard);
+    categoryComboBox->setPlaceholderText("Выберите категорию");
 
     bookingDateEdit = new QDateEdit(QDate::currentDate(), formCard);
     bookingDateEdit->setDisplayFormat("dd.MM.yyyy");
@@ -177,7 +178,7 @@ QWidget* MainWindow::createBookingPage() {
     serviceOptionComboBox->setEnabled(false);
 
     for (QWidget *w : {static_cast<QWidget*>(clientComboBox),
-                       static_cast<QWidget*>(serviceComboBox),
+                       static_cast<QWidget*>(categoryComboBox),
                        static_cast<QWidget*>(bookingDateEdit),
                        static_cast<QWidget*>(timeSlotComboBox),
                        static_cast<QWidget*>(budgetSpinBox),
@@ -197,7 +198,7 @@ QWidget* MainWindow::createBookingPage() {
 
     QFormLayout *rightForm = new QFormLayout();
     configureForm(rightForm);
-    rightForm->addRow("Процедура:", serviceComboBox);
+    rightForm->addRow("Категория:", categoryComboBox);
     rightForm->addRow("Свободное время:", timeSlotComboBox);
     rightForm->addRow("Варианты процедур:", serviceOptionComboBox);
 
@@ -225,11 +226,11 @@ QWidget* MainWindow::createBookingPage() {
 
     layout->addWidget(formCard, 1);
 
-    connect(serviceComboBox, &QComboBox::currentIndexChanged, this, [this](int) {
-        onServiceSelectionChanged();
+    connect(categoryComboBox, &QComboBox::currentIndexChanged, this, [this](int) {
+        onCategorySelectionChanged();
     });
     connect(budgetSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double) {
-        if (serviceConfirmedForBudget) {
+        if (categoryConfirmedForBudget) {
             onUpdateServiceOptionsByBudget();
         }
     });
@@ -237,10 +238,11 @@ QWidget* MainWindow::createBookingPage() {
         currentCandidates.clear();
         candidatesTable->setRowCount(0);
         if (findCandidatesBtn) {
-            findCandidatesBtn->setEnabled(serviceConfirmedForBudget &&
+            findCandidatesBtn->setEnabled(categoryConfirmedForBudget &&
                                           serviceOptionComboBox->isEnabled() &&
                                           serviceOptionComboBox->currentData().toInt() > 0);
         }
+        populateAvailableTimeSlots(false);
     });
     connect(bookingDateEdit, &QDateEdit::dateChanged, this, &MainWindow::onRefreshTimeSlotsClicked);
     connect(timeSlotComboBox, &QComboBox::currentIndexChanged, this, [this](int) {
@@ -349,20 +351,24 @@ QWidget* MainWindow::createServicesPage() {
     QHBoxLayout *top = new QHBoxLayout();
     QLabel *title = new QLabel("Каталог услуг", card);
     title->setObjectName("sectionTitle");
+    addCategoryBtn = new QPushButton("+ Создать категорию", card);
+    addCategoryBtn->setObjectName("successBtn");
     addServiceBtn = new QPushButton("+ Добавить услугу", card);
     addServiceBtn->setObjectName("primaryBtn");
 
     top->addWidget(title);
     top->addStretch();
+    top->addWidget(addCategoryBtn);
     top->addWidget(addServiceBtn);
     layout->addLayout(top);
 
     servicesTable = new QTableWidget(0, 6, card);
     servicesTable->setHorizontalHeaderLabels(
-        {"ID", "Название услуги", "Специализация", "Цена (BYN)", "Длительность (мин)", "Действия"});
+        {"ID", "Название услуги", "Категория", "Цена (BYN)", "Длительность (мин)", "Действия"});
     styleTable(servicesTable);
     layout->addWidget(servicesTable, 1);
 
+    connect(addCategoryBtn, &QPushButton::clicked, this, &MainWindow::onAddCategoryClicked);
     connect(addServiceBtn, &QPushButton::clicked, this, &MainWindow::onAddServiceClicked);
     return card;
 }

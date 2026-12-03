@@ -52,7 +52,7 @@ protected:
 private slots:
     void onSwitchRoleClicked();
     void onRefreshTimeSlotsClicked();
-    void onServiceSelectionChanged();
+    void onCategorySelectionChanged();
     void onUpdateServiceOptionsByBudget();
     void onFindCandidatesClicked();
     void onBookCandidateAtRow(int row);
@@ -69,6 +69,7 @@ private slots:
     void onEditSpecialistById(int specialistId);
     void onDeleteSpecialistById(int specialistId);
 
+    void onAddCategoryClicked();
     void onAddServiceClicked();
     void onEditServiceById(int serviceId);
     void onDeleteServiceById(int serviceId);
@@ -100,7 +101,7 @@ private:
     void updateServicesTable();
     void updateWorkplacesTable();
     void updateAppointmentsTable();
-    void updateBookingCombos();
+    void updateBookingCategories();
     void populateAvailableTimeSlots(bool showEmptyWarning);
     void resetBookingSecondStage();
     int selectedFinalServiceId() const;
@@ -120,6 +121,8 @@ private:
     void applyRolePermissions();
     QString roleNameRussian(UserRole role) const;
     QString currentMasterSpecialization() const;
+    QStringList currentMasterCategories() const;
+    QStringList allSpecialistCreatedCategories() const;
     bool canSpecialistManageService(int serviceId) const;
 
     SalonManager *manager = nullptr;
@@ -130,7 +133,7 @@ private:
     QPushButton *switchRoleBtn = nullptr;
 
     QComboBox *clientComboBox = nullptr;
-    QComboBox *serviceComboBox = nullptr;
+    QComboBox *categoryComboBox = nullptr;
     QDateEdit *bookingDateEdit = nullptr;
     QComboBox *timeSlotComboBox = nullptr;
     QDoubleSpinBox *budgetSpinBox = nullptr;
@@ -146,6 +149,7 @@ private:
     QPushButton *addSpecialistBtn = nullptr;
 
     QTableWidget *servicesTable = nullptr;
+    QPushButton *addCategoryBtn = nullptr;
     QPushButton *addServiceBtn = nullptr;
 
     QTableWidget *workplacesTable = nullptr;
@@ -157,7 +161,7 @@ private:
 
     std::vector<BookingCandidate> currentCandidates;
     std::vector<AuthAccount> registeredAccounts;
-    bool serviceConfirmedForBudget = false;
+    bool categoryConfirmedForBudget = false;
 
     UserRole currentRole = UserRole::ADMIN;
     QString currentUserLabel = "Администратор";

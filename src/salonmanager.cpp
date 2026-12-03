@@ -259,6 +259,9 @@ bool SalonManager::editSpecialist(
         specializationStr,
         oldSpec->getSalaryPercent());
     replacement->setActive(active);
+    for (const auto& cat : oldSpec->getCategories()) {
+        replacement->addCategory(cat);
+    }
     for (const auto& srv : oldSpec->getServices()) {
         replacement->addService(srv);
     }
@@ -287,14 +290,41 @@ bool SalonManager::deleteSpecialist(int id)
     return true;
 }
 
+bool SalonManager::addSpecialistCategory(int specialistId, const QString& category)
+{
+    auto spec = findSpecialistById(specialistId);
+    if (!spec) {
+        throw NotFoundException("Специалист не найден");
+    }
+
+    const QString cleanCat = category.trimmed();
+    if (cleanCat.isEmpty()) {
+        throw InvalidDataException("Название категории не может быть пустым");
+    }
+
+    if (spec->hasCategory(cleanCat.toStdString())) {
+        throw InvalidDataException("Такая категория уже существует у мастера");
+    }
+
+    const bool added = spec->addCategory(cleanCat.toStdString());
+    if (added) {
+        logAction(QString("Мастер ID=%1 создал категорию: %2").arg(specialistId).arg(cleanCat));
+    }
+    return added;
+}
+
 std::shared_ptr<Service> SalonManager::addService(
     const QString& name,
     const QString& category,
     double price,
-    int durationMinutes)
+    int durationMinutes,
+    const QString& requiredSpecialization)
 {
     const std::string nameStr = name.trimmed().toStdString();
     const std::string categoryStr = category.trimmed().toStdString();
+    const std::string reqSpecStr = requiredSpecialization.trimmed().isEmpty()
+                                       ? categoryStr
+                                       : requiredSpecialization.trimmed().toStdString();
 
     if (nameStr.empty()) {
         throw InvalidDataException("Название услуги не может быть пустым");
@@ -318,11 +348,14 @@ std::shared_ptr<Service> SalonManager::addService(
         categoryStr,
         price,
         durationMinutes,
-        "");
+        "",
+        reqSpecStr);
 
     data.services.push_back(service);
 
-    logAction(QString("Добавлена услуга: %1").arg(name.trimmed()));
+    logAction(QString("Добавлена услуга: %1 (%2)")
+                  .arg(name.trimmed())
+                  .arg(category.trimmed()));
     return service;
 }
 
@@ -332,7 +365,8 @@ bool SalonManager::editService(
     const QString& category,
     double price,
     int durationMinutes,
-    int ownerSpecialistId)
+    int ownerSpecialistId,
+    const QString& requiredSpecialization)
 {
     auto oldSrv = findServiceById(id);
     if (!oldSrv) {
@@ -341,6 +375,12 @@ bool SalonManager::editService(
 
     const std::string nameStr = name.trimmed().toStdString();
     const std::string categoryStr = category.trimmed().toStdString();
+    std::string reqSpecStr = requiredSpecialization.trimmed().toStdString();
+    if (reqSpecStr.empty()) {
+        reqSpecStr = oldSrv->getRequiredSpecialization().empty()
+        ? categoryStr
+        : oldSrv->getRequiredSpecialization();
+    }
 
     if (nameStr.empty()) {
         throw InvalidDataException("Название услуги не может быть пустым");
@@ -367,7 +407,8 @@ bool SalonManager::editService(
         categoryStr,
         price,
         durationMinutes,
-        oldSrv->getDescription());
+        oldSrv->getDescription(),
+        reqSpecStr);
 
     *it = replacement;
 
@@ -423,12 +464,6 @@ bool SalonManager::specialistOwnsService(int specialistId, int serviceId) const
         if (srv && srv->getId() == serviceId) {
             return true;
         }
-    }
-
-    auto srv = findServiceById(serviceId);
-    if (srv) {
-        return QString::fromStdString(srv->getCategory()).trimmed()
-        .compare(QString::fromStdString(spec->getSpecialization()).trimmed(), Qt::CaseInsensitive) == 0;
     }
 
     return false;

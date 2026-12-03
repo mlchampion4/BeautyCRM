@@ -6,13 +6,19 @@ protected:
     int id;
     std::string name;
     std::string category;
+    std::string requiredSpecialization;
     double price;
     int durationMinutes;
     std::string description;
 
 public:
-    Service(int id, const std::string& name, const std::string& category,
-            double price, int durationMinutes, const std::string& description);
+    Service(int id,
+            const std::string& name,
+            const std::string& category,
+            double price,
+            int durationMinutes,
+            const std::string& description,
+            const std::string& requiredSpecialization = "");
     virtual ~Service() = default;
 
     int getId() const;
@@ -20,9 +26,12 @@ public:
     double getPrice() const;
     int getDuration() const;
     std::string getCategory() const;
+    std::string getRequiredSpecialization() const;
     std::string getDescription() const;
 
     void setName(const std::string& name);
+    void setCategory(const std::string& category);
+    void setRequiredSpecialization(const std::string& spec);
     void setPrice(double price);
     void setDescription(const std::string& desc);
 

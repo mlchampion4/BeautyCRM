@@ -43,6 +43,19 @@ QWidget* makePasswordFieldWithToggle(QDialog *parent, QLineEdit *lineEdit) {
     return container;
 }
 
+bool matchesAnySpecialization(const SalonManager *manager, const QString& candidate) {
+    if (!manager || candidate.trimmed().isEmpty()) return false;
+    const QString clean = candidate.trimmed();
+    for (const auto& spec : manager->getData().specialists) {
+        if (!spec) continue;
+        const QString s = QString::fromStdString(spec->getSpecialization()).trimmed();
+        if (!s.isEmpty() && s.compare(clean, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }
 
 void MainWindow::loadUsersFromFile() {
@@ -210,6 +223,65 @@ QString MainWindow::currentMasterSpecialization() const {
         }
     }
     return QString();
+}
+
+QStringList MainWindow::currentMasterCategories() const {
+    QStringList list;
+    auto addUnique = [this, &list](const QString& raw) {
+        const QString clean = raw.trimmed();
+        if (clean.isEmpty()) return;
+        if (matchesAnySpecialization(manager, clean)) return;
+        for (const auto& existing : list) {
+            if (existing.compare(clean, Qt::CaseInsensitive) == 0) return;
+        }
+        list.append(clean);
+    };
+
+    auto spec = manager->getSpecialist(currentSpecialistId);
+    if (spec) {
+        for (const auto& cat : spec->getCategories()) {
+            addUnique(QString::fromStdString(cat));
+        }
+        for (const auto& svc : spec->getServices()) {
+            if (svc) {
+                addUnique(QString::fromStdString(svc->getCategory()));
+            }
+        }
+    }
+
+    return list;
+}
+
+QStringList MainWindow::allSpecialistCreatedCategories() const {
+    QStringList list;
+    auto addUnique = [this, &list](const QString& raw) {
+        const QString clean = raw.trimmed();
+        if (clean.isEmpty()) return;
+        if (matchesAnySpecialization(manager, clean)) return;
+        for (const auto& existing : list) {
+            if (existing.compare(clean, Qt::CaseInsensitive) == 0) return;
+        }
+        list.append(clean);
+    };
+
+    for (const auto& spec : manager->getData().specialists) {
+        if (!spec || !spec->isActive()) continue;
+        for (const auto& cat : spec->getCategories()) {
+            addUnique(QString::fromStdString(cat));
+        }
+        for (const auto& svc : spec->getServices()) {
+            if (svc) {
+                addUnique(QString::fromStdString(svc->getCategory()));
+            }
+        }
+    }
+
+    for (const auto& svc : manager->getData().services) {
+        if (!svc) continue;
+        addUnique(QString::fromStdString(svc->getCategory()));
+    }
+
+    return list;
 }
 
 bool MainWindow::canSpecialistManageService(int serviceId) const {
@@ -508,11 +580,13 @@ void MainWindow::applyRolePermissions() {
     addClientBtn->setVisible(isAdmin);
     addSpecialistBtn->setVisible(isAdmin);
     addWorkplaceBtn->setVisible(isAdmin);
+    if (addCategoryBtn) addCategoryBtn->setVisible(isSpecialist);
     addServiceBtn->setVisible(isAdmin || isSpecialist);
 
     clientComboBox->setEnabled(isAdmin);
-    serviceComboBox->setEnabled(isAdmin || isClient);
-    resetBookingSecondStage();
+    categoryComboBox->setEnabled(isAdmin || isClient);
+    updateBookingCategories();
+    onCategorySelectionChanged();
 
     exportReportBtn->setEnabled(isAdmin);
 

@@ -56,7 +56,9 @@ inline bool isValidPhone(const QString &phone) {
     QString normalized = phone.trimmed();
     normalized.replace(QChar(0x00A0), QLatin1Char(' '));
     normalized.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
-    static const QRegularExpression re(QStringLiteral("^\\+375 \\((29\vert{}44\vert{}25\vert{}33)\\) \\d{3}-\\d{2}-\\d{2}$"));
+    static const QRegularExpression re(
+        QStringLiteral(R"(^\+375\s*(?:\((?:29|44|25|33)\)|(?:29|44|25|33))\s*\d{3}[\s-]?\d{2}[\s-]?\d{2}$)")
+        );
     return re.match(normalized).hasMatch();
 }
 

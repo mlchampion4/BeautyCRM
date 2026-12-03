@@ -4,6 +4,30 @@
 #include <iostream>
 #include <stdexcept>
 #include <algorithm>
+#include <cctype>
+
+namespace {
+
+std::string trimCopy(const std::string& s) {
+    const size_t first = s.find_first_not_of(" \t\n\r");
+    if (first == std::string::npos) return std::string();
+    const size_t last = s.find_last_not_of(" \t\n\r");
+    return s.substr(first, last - first + 1);
+}
+
+bool equalsIgnoreCaseAsciiOrUtf8(const std::string& a, const std::string& b) {
+    const std::string ta = trimCopy(a);
+    const std::string tb = trimCopy(b);
+    if (ta.size() != tb.size()) return false;
+    for (size_t i = 0; i < ta.size(); ++i) {
+        unsigned char ca = static_cast<unsigned char>(ta[i]);
+        unsigned char cb = static_cast<unsigned char>(tb[i]);
+        if (std::tolower(ca) != std::tolower(cb)) return false;
+    }
+    return true;
+}
+
+}
 
 Specialist::Specialist(
     int id,
@@ -13,13 +37,13 @@ Specialist::Specialist(
     const std::string& specialization,
     double salaryPercent)
     : Person(id, name, phone, email),
-    specialization(specialization),
+    specialization(trimCopy(specialization)),
     rating(0.0),
     reviewsCount(0),
     salaryPercent(salaryPercent),
     active(true)
 {
-    if (specialization.empty())
+    if (this->specialization.empty())
     {
         throw std::invalid_argument(
             "Специализация специалиста не может быть пустой");
@@ -39,10 +63,51 @@ std::string Specialist::getSpecialization() const
     return specialization;
 }
 
+bool Specialist::addCategory(const std::string& category)
+{
+    const std::string clean = trimCopy(category);
+    if (clean.empty())
+        return false;
+
+    for (const auto& existing : categories)
+    {
+        if (equalsIgnoreCaseAsciiOrUtf8(existing, clean))
+            return false;
+    }
+
+    categories.push_back(clean);
+    return true;
+}
+
+bool Specialist::hasCategory(const std::string& category) const
+{
+    const std::string clean = trimCopy(category);
+    if (clean.empty())
+        return false;
+
+    for (const auto& existing : categories)
+    {
+        if (equalsIgnoreCaseAsciiOrUtf8(existing, clean))
+            return true;
+    }
+
+    return false;
+}
+
+std::vector<std::string> Specialist::getCategories() const
+{
+    return categories;
+}
+
 void Specialist::addService(std::shared_ptr<Service> service)
 {
     if (!service)
         return;
+
+    if (!service->getCategory().empty())
+    {
+        addCategory(service->getCategory());
+    }
 
     for (const auto& existing : services)
     {
@@ -90,11 +155,9 @@ Specialist::getServices() const
 
 bool Specialist::providesService(const Service& service) const
 {
-    if (specialization != service.getCategory())
+    const std::string reqSpec = trimCopy(service.getRequiredSpecialization());
+    if (!reqSpec.empty() && !equalsIgnoreCaseAsciiOrUtf8(specialization, reqSpec))
         return false;
-
-    if (services.empty())
-        return true;
 
     for (const auto& current : services)
     {
@@ -103,6 +166,13 @@ bool Specialist::providesService(const Service& service) const
         {
             return true;
         }
+    }
+
+    if (services.empty())
+    {
+        if (!reqSpec.empty())
+            return equalsIgnoreCaseAsciiOrUtf8(specialization, reqSpec);
+        return equalsIgnoreCaseAsciiOrUtf8(specialization, service.getCategory());
     }
 
     return false;

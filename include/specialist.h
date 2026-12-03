@@ -16,6 +16,7 @@ private:
     double rating;
     int reviewsCount;
 
+    std::vector<std::string> categories;
     std::vector<std::shared_ptr<Service>> services;
 
     std::shared_ptr<Schedule> schedule;
@@ -32,6 +33,10 @@ public:
                double salaryPercent = 0.3);
 
     std::string getSpecialization() const;
+
+    bool addCategory(const std::string& category);
+    bool hasCategory(const std::string& category) const;
+    std::vector<std::string> getCategories() const;
 
     void addService(std::shared_ptr<Service> service);
     bool removeService(int serviceId);

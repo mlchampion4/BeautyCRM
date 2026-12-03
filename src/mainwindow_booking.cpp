@@ -86,10 +86,26 @@ bool hasCapacityInMatchingWorkplace(const SalonManager *manager,
     return false;
 }
 
+std::vector<std::shared_ptr<Service>> servicesInCategory(const SalonManager *manager,
+                                                         const QString& category) {
+    std::vector<std::shared_ptr<Service>> res;
+    if (!manager) return res;
+    const QString cleanCat = category.trimmed();
+    if (cleanCat.isEmpty()) return res;
+
+    for (const auto& s : manager->getData().services) {
+        if (!s) continue;
+        if (QString::fromStdString(s->getCategory()).trimmed().compare(cleanCat, Qt::CaseInsensitive) == 0) {
+            res.push_back(s);
+        }
+    }
+    return res;
+}
+
 }
 
 void MainWindow::resetBookingSecondStage() {
-    serviceConfirmedForBudget = false;
+    categoryConfirmedForBudget = false;
     currentCandidates.clear();
     if (candidatesTable) {
         candidatesTable->setRowCount(0);
@@ -119,37 +135,27 @@ void MainWindow::onUpdateServiceOptionsByBudget() {
     const bool oldBlock = serviceOptionComboBox->blockSignals(true);
     serviceOptionComboBox->clear();
 
-    if (!serviceConfirmedForBudget || !budgetSpinBox) {
+    if (!categoryConfirmedForBudget || !budgetSpinBox || !categoryComboBox) {
         serviceOptionComboBox->setEnabled(false);
         if (findCandidatesBtn) findCandidatesBtn->setEnabled(false);
         serviceOptionComboBox->blockSignals(oldBlock);
         return;
     }
 
-    const int baseServiceId = serviceComboBox->currentData().toInt();
-    auto baseService = manager->getService(baseServiceId);
+    const QString chosenCategory = categoryComboBox->currentData().toString().trimmed();
     const double maxBudget = budgetSpinBox->value();
 
-    if (!baseService) {
+    if (chosenCategory.isEmpty()) {
         serviceOptionComboBox->setEnabled(false);
         if (findCandidatesBtn) findCandidatesBtn->setEnabled(false);
         serviceOptionComboBox->blockSignals(oldBlock);
         return;
     }
 
-    const QString baseNameLower = QString::fromStdString(baseService->getName()).trimmed().toLower();
+    const auto inCat = servicesInCategory(manager, chosenCategory);
     std::vector<std::shared_ptr<Service>> matchingOptions;
-
-    for (const auto& s : manager->getData().services) {
-        if (!s || s->getPrice() > maxBudget + 1e-9) {
-            continue;
-        }
-        const QString sNameLower = QString::fromStdString(s->getName()).trimmed().toLower();
-        const bool sameService = (s->getId() == baseService->getId());
-        const bool partialNameMatch = (!baseNameLower.isEmpty() && !sNameLower.isEmpty() &&
-                                       (sNameLower.contains(baseNameLower) ||
-                                        baseNameLower.contains(sNameLower)));
-        if (sameService || partialNameMatch) {
+    for (const auto& s : inCat) {
+        if (s && s->getPrice() <= maxBudget + 1e-9) {
             matchingOptions.push_back(s);
         }
     }
@@ -170,9 +176,6 @@ void MainWindow::onUpdateServiceOptionsByBudget() {
 
     if (serviceOptionComboBox->count() > 0) {
         int idx = serviceOptionComboBox->findData(prevOptionId);
-        if (idx < 0) {
-            idx = serviceOptionComboBox->findData(baseService->getId());
-        }
         if (idx < 0) {
             idx = serviceOptionComboBox->count() - 1;
         }
@@ -201,33 +204,39 @@ int MainWindow::selectedFinalServiceId() const {
             return optId;
         }
     }
-    return serviceComboBox ? serviceComboBox->currentData().toInt() : -1;
+    return -1;
 }
 
-void MainWindow::onServiceSelectionChanged() {
+void MainWindow::onCategorySelectionChanged() {
     if (currentRole != UserRole::ADMIN && currentRole != UserRole::CLIENT) {
         resetBookingSecondStage();
         populateAvailableTimeSlots(false);
         return;
     }
 
-    const int serviceId = serviceComboBox ? serviceComboBox->currentData().toInt() : -1;
-    auto service = manager->getService(serviceId);
-    if (!service) {
+    const QString chosenCategory = categoryComboBox ? categoryComboBox->currentData().toString().trimmed() : QString();
+    const auto inCat = servicesInCategory(manager, chosenCategory);
+    if (chosenCategory.isEmpty() || inCat.empty()) {
         resetBookingSecondStage();
         populateAvailableTimeSlots(false);
         return;
     }
 
-    serviceConfirmedForBudget = true;
+    categoryConfirmedForBudget = true;
 
-    const double srvPrice = service->getPrice();
+    double maxSrvPrice = 0.0;
+    for (const auto& s : inCat) {
+        if (s) {
+            maxSrvPrice = std::max(maxSrvPrice, s->getPrice());
+        }
+    }
+
     const bool oldBlock = budgetSpinBox->blockSignals(true);
     budgetSpinBox->setMinimum(0.0);
-    if (budgetSpinBox->maximum() < srvPrice) {
-        budgetSpinBox->setMaximum(srvPrice);
+    if (budgetSpinBox->maximum() < maxSrvPrice) {
+        budgetSpinBox->setMaximum(maxSrvPrice);
     }
-    budgetSpinBox->setValue(srvPrice);
+    budgetSpinBox->setValue(maxSrvPrice);
     budgetSpinBox->blockSignals(oldBlock);
 
     budgetSpinBox->setEnabled(true);
@@ -344,11 +353,13 @@ void MainWindow::updateAppointmentsTable() {
     fitColumnsToTable(appointmentsTable, {42, 115, 120, 130, 120, 72, 135, 165}, {1, 2, 2, 2, 2, 1, 2, 2});
 }
 
-void MainWindow::updateBookingCombos() {
+void MainWindow::updateBookingCategories() {
+    if (!clientComboBox || !categoryComboBox) return;
+
     int prevClientId = (currentRole == UserRole::CLIENT && currentClientId > 0)
-    ? currentClientId
-    : clientComboBox->currentData().toInt();
-    int prevServiceId = serviceComboBox->currentData().toInt();
+                           ? currentClientId
+                           : clientComboBox->currentData().toInt();
+    const QString prevCategory = categoryComboBox->currentData().toString();
 
     const bool oldClientBlock = clientComboBox->blockSignals(true);
     clientComboBox->clear();
@@ -361,16 +372,27 @@ void MainWindow::updateBookingCombos() {
     if (cIdx >= 0) clientComboBox->setCurrentIndex(cIdx);
     clientComboBox->blockSignals(oldClientBlock);
 
-    const bool oldServiceBlock = serviceComboBox->blockSignals(true);
-    serviceComboBox->clear();
-    for (const auto& s : manager->getData().services) {
-        if (s) {
-            serviceComboBox->addItem(QString::fromStdString(s->getName()), s->getId());
+    const QStringList categories = allSpecialistCreatedCategories();
+    const bool oldCatBlock = categoryComboBox->blockSignals(true);
+    categoryComboBox->clear();
+    for (const QString& cat : categories) {
+        categoryComboBox->addItem(cat, cat);
+    }
+    int catIdx = -1;
+    if (!prevCategory.isEmpty()) {
+        for (int i = 0; i < categoryComboBox->count(); ++i) {
+            if (categoryComboBox->itemData(i).toString().compare(prevCategory, Qt::CaseInsensitive) == 0) {
+                catIdx = i;
+                break;
+            }
         }
     }
-    int sIdx = serviceComboBox->findData(prevServiceId);
-    if (sIdx >= 0) serviceComboBox->setCurrentIndex(sIdx);
-    serviceComboBox->blockSignals(oldServiceBlock);
+    if (catIdx >= 0) {
+        categoryComboBox->setCurrentIndex(catIdx);
+    } else if (categoryComboBox->count() > 0) {
+        categoryComboBox->setCurrentIndex(0);
+    }
+    categoryComboBox->blockSignals(oldCatBlock);
 }
 
 void MainWindow::populateAvailableTimeSlots(bool showEmptyWarning) {
@@ -480,15 +502,15 @@ void MainWindow::onFindCandidatesClicked() {
         return;
     }
 
-    if (!serviceConfirmedForBudget) {
-        QMessageBox::information(this, "Выбор процедуры",
-                                 "Выберите процедуру из списка.");
+    if (!categoryConfirmedForBudget) {
+        QMessageBox::information(this, "Выбор категории",
+                                 "Выберите категорию услуг из списка.");
         return;
     }
 
     const int serviceId = selectedFinalServiceId();
     if (clientComboBox->count() == 0 || serviceId <= 0) {
-        QMessageBox::warning(this, "Внимание", "Добавьте хотя бы одного клиента и выберите вариант процедуры.");
+        QMessageBox::warning(this, "Внимание", "Добавьте хотя бы одного клиента и выберите вариант процедуры по бюджету.");
         return;
     }
 
@@ -572,9 +594,9 @@ void MainWindow::onBookCandidateAtRow(int row) {
         return;
     }
 
-    if (!serviceConfirmedForBudget || row < 0 || row >= static_cast<int>(currentCandidates.size())) {
+    if (!categoryConfirmedForBudget || row < 0 || row >= static_cast<int>(currentCandidates.size())) {
         QMessageBox::information(this, "Подбор вариантов",
-                                 "Выберите процедуру, задайте максимальную цену и нажмите «Подобрать свободные варианты».");
+                                 "Выберите категорию, задайте максимальную цену, выберите вариант процедуры и нажмите «Подобрать свободные варианты».");
         return;
     }
 
@@ -591,7 +613,7 @@ void MainWindow::onBookCandidateAtRow(int row) {
     auto client = manager->getClient(clientId);
     auto service = manager->getService(serviceId);
     if (!client || !service) {
-        QMessageBox::warning(this, "Ошибка", "Не выбран клиент или услуга.");
+        QMessageBox::warning(this, "Ошибка", "Не выбран клиент или вариант услуги.");
         return;
     }
 

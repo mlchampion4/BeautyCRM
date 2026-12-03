@@ -71,11 +71,14 @@ public:
 
     bool deleteSpecialist(int id);
 
+    bool addSpecialistCategory(int specialistId, const QString& category);
+
     std::shared_ptr<Service> addService(
         const QString& name,
         const QString& category,
         double price,
-        int durationMinutes
+        int durationMinutes,
+        const QString& requiredSpecialization = QString()
         );
 
     bool editService(
@@ -84,7 +87,8 @@ public:
         const QString& category,
         double price,
         int durationMinutes,
-        int ownerSpecialistId = -1
+        int ownerSpecialistId = -1,
+        const QString& requiredSpecialization = QString()
         );
 
     bool deleteService(int id);

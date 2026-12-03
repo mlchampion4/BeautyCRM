@@ -18,6 +18,16 @@ std::tm safeLocalTime(std::time_t value) {
     return result;
 }
 
+std::string joinList(const std::vector<std::string>& items, char sep) {
+    std::string out;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].empty()) continue;
+        if (!out.empty()) out += sep;
+        out += items[i];
+    }
+    return out;
+}
+
 }
 
 std::string StorageManager::trim(const std::string& str) {
@@ -112,10 +122,12 @@ void StorageManager::saveSpecialists(std::ofstream& ofs, const SalonData& data) 
             if (!serviceIdsStr.empty()) serviceIdsStr += ",";
             serviceIdsStr += std::to_string(assignedServices[idx]->getId());
         }
+        const std::string catsStr = joinList(s->getCategories(), ',');
         ofs << s->getId() << "|" << s->getName() << "|" << s->getPhone() << "|"
             << s->getEmail() << "|" << s->getSpecialization() << "|"
             << s->getRating() << "|" << s->getReviewsCount() << "|"
-            << (s->isActive() ? 1 : 0) << "|" << serviceIdsStr << "\n";
+            << (s->isActive() ? 1 : 0) << "|" << serviceIdsStr << "|"
+            << catsStr << "\n";
     }
 }
 
@@ -125,7 +137,7 @@ void StorageManager::saveServices(std::ofstream& ofs, const SalonData& data) {
         if (!s) continue;
         ofs << s->getId() << "|" << s->getName() << "|" << s->getCategory() << "|"
             << s->getPrice() << "|" << s->getDuration() << "|"
-            << s->getDescription() << "\n";
+            << s->getDescription() << "|" << s->getRequiredSpecialization() << "\n";
     }
 }
 
@@ -237,14 +249,25 @@ void StorageManager::loadSpecialistLine(SalonData& data, const std::vector<std::
     if (t.size() >= 8) {
         spec->setActive(std::stoi(t[7]) != 0);
     }
+    if (t.size() >= 10 && !t[9].empty()) {
+        std::stringstream ss(t[9]);
+        std::string catToken;
+        while (std::getline(ss, catToken, ',')) {
+            const std::string cleanCat = trim(catToken);
+            if (!cleanCat.empty()) {
+                spec->addCategory(cleanCat);
+            }
+        }
+    }
     data.specialists.push_back(spec);
 }
 
 void StorageManager::loadServiceLine(SalonData& data, const std::vector<std::string>& t) {
     if (t.size() < 5) throw SalonException("Некорректная строка услуги");
     std::string desc = (t.size() >= 6) ? t[5] : std::string();
+    std::string reqSpec = (t.size() >= 7 && !t[6].empty()) ? t[6] : t[2];
     auto service = std::make_shared<Service>(
-        std::stoi(t[0]), t[1], t[2], std::stod(t[3]), std::stoi(t[4]), desc);
+        std::stoi(t[0]), t[1], t[2], std::stod(t[3]), std::stoi(t[4]), desc, reqSpec);
     data.services.push_back(service);
 }
 

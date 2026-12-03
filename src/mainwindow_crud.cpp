@@ -2,6 +2,7 @@
 #include "mainwindow_helpers.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -644,6 +645,49 @@ void MainWindow::updateServicesTable() {
     fitColumnsToTable(servicesTable, {55, 220, 165, 120, 155, 210}, {0, 4, 3, 1, 1, 2});
 }
 
+void MainWindow::onAddCategoryClicked() {
+    if (currentRole != UserRole::SPECIALIST || currentSpecialistId <= 0) {
+        QMessageBox::warning(this, "Доступ запрещён", "Создавать категории услуг может только мастер.");
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Новая категория услуг");
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 450, 170);
+
+    QLineEdit catEdit(&dlg);
+    catEdit.setPlaceholderText("Например: Парикмахерские услуги");
+    form.addRow("Название категории *:", &catEdit);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString category = catEdit.text().trimmed();
+        if (category.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите название категории.");
+            return;
+        }
+
+        try {
+            if (!manager->addSpecialistCategory(currentSpecialistId, category)) {
+                QMessageBox::warning(&dlg, "Ошибка", "Не удалось добавить категорию.");
+                return;
+            }
+            dlg.accept();
+        } catch (const std::exception& e) {
+            QMessageBox::warning(&dlg, "Ошибка", QString::fromUtf8(e.what()));
+        }
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    saveAutoSave();
+    refreshAllViews();
+    statusBar()->showMessage("Категория создана", 4000);
+}
+
 void MainWindow::onAddServiceClicked() {
     if (currentRole != UserRole::ADMIN && currentRole != UserRole::SPECIALIST) {
         QMessageBox::warning(this, "Доступ запрещён", "Добавлять услуги могут только мастер и администратор.");
@@ -656,33 +700,43 @@ void MainWindow::onAddServiceClicked() {
         return;
     }
 
+    const QStringList availableCategories = (currentRole == UserRole::SPECIALIST)
+                                                ? currentMasterCategories()
+                                                : allSpecialistCreatedCategories();
+
+    if (currentRole == UserRole::SPECIALIST && availableCategories.isEmpty()) {
+        QMessageBox::information(this, "Нет категорий",
+                                 "Сначала создайте категорию услуг (например, «Парикмахерские услуги») через кнопку «+ Создать категорию».");
+        return;
+    }
+
     QDialog dlg(this);
     dlg.setWindowTitle("Новая услуга");
     QFormLayout form(&dlg);
     configureModalDialog(dlg, 470, 260);
 
-    QLineEdit nameEdit, specEdit;
-    if (currentRole == UserRole::SPECIALIST) {
-        specEdit.setText(masterSpecialization);
-        specEdit.setReadOnly(true);
-        specEdit.setPlaceholderText("Ваша специализация");
-    } else {
-        specEdit.setPlaceholderText("Должна совпадать со специализацией мастера");
+    QLineEdit nameEdit(&dlg);
+    nameEdit.setPlaceholderText("Например: Мужская стрижка");
+
+    QComboBox categoryCombo(&dlg);
+    categoryCombo.setEditable(currentRole == UserRole::ADMIN);
+    for (const QString& cat : availableCategories) {
+        categoryCombo.addItem(cat);
     }
 
-    QDoubleSpinBox priceSpin;
+    QDoubleSpinBox priceSpin(&dlg);
     priceSpin.setRange(0.0, 10000.0);
     priceSpin.setValue(50.0);
     priceSpin.setSuffix(" BYN");
 
-    QSpinBox durationSpin;
+    QSpinBox durationSpin(&dlg);
     durationSpin.setRange(5, 480);
     durationSpin.setSingleStep(5);
     durationSpin.setValue(60);
     durationSpin.setSuffix(" мин");
 
     form.addRow("Название услуги *:", &nameEdit);
-    form.addRow("Специализация *:", &specEdit);
+    form.addRow("Категория *:", &categoryCombo);
     form.addRow("Стоимость:", &priceSpin);
     form.addRow("Длительность:", &durationSpin);
 
@@ -691,44 +745,46 @@ void MainWindow::onAddServiceClicked() {
     connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
         const QString name = nameEdit.text().trimmed();
-        const QString specialization = specEdit.text().trimmed();
+        const QString category = categoryCombo.currentText().trimmed();
 
         if (name.isEmpty()) {
             QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите название услуги.");
             return;
         }
-        if (specialization.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию услуги.");
+        if (category.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Выберите или укажите категорию услуги.");
             return;
         }
 
-        if (currentRole == UserRole::SPECIALIST) {
-            if (specialization.compare(masterSpecialization, Qt::CaseInsensitive) != 0) {
-                QMessageBox::warning(&dlg, "Ошибка валидации",
-                                     QString("Вы можете добавлять услуги только под свою специализацию: %1.")
-                                         .arg(masterSpecialization));
-                return;
-            }
-        } else {
+        QString reqSpec = masterSpecialization;
+        if (currentRole == UserRole::ADMIN) {
             bool matchedSpecialist = false;
             for (const auto& s : manager->getData().specialists) {
-                if (s && QString::fromStdString(s->getSpecialization()).trimmed().compare(specialization, Qt::CaseInsensitive) == 0) {
-                    matchedSpecialist = true;
-                    break;
+                if (!s) continue;
+                for (const auto& c : s->getCategories()) {
+                    if (QString::fromStdString(c).trimmed().compare(category, Qt::CaseInsensitive) == 0) {
+                        matchedSpecialist = true;
+                        if (reqSpec.isEmpty()) {
+                            reqSpec = QString::fromStdString(s->getSpecialization()).trimmed();
+                        }
+                        break;
+                    }
                 }
+                if (matchedSpecialist) break;
             }
             if (!matchedSpecialist) {
                 QMessageBox::warning(&dlg, "Ошибка ввода",
-                                     "Специализация услуги должна совпадать со специализацией хотя бы одного мастера.");
+                                     "Категория должна быть создана хотя бы одним мастером.");
                 return;
             }
         }
 
         try {
-            auto createdService = manager->addService(name, specialization, priceSpin.value(), durationSpin.value());
+            auto createdService = manager->addService(name, category, priceSpin.value(), durationSpin.value(), reqSpec);
             if (currentRole == UserRole::SPECIALIST && createdService) {
                 auto spec = manager->getSpecialist(currentSpecialistId);
                 if (spec) {
+                    spec->addCategory(category.toStdString());
                     spec->addService(createdService);
                 }
             }
@@ -763,9 +819,26 @@ void MainWindow::onEditServiceById(int serviceId) {
 
     const QString masterSpecialization = currentMasterSpecialization();
     const QString origName = QString::fromStdString(service->getName());
-    const QString origSpec = QString::fromStdString(service->getCategory());
+    const QString origCategory = QString::fromStdString(service->getCategory());
+    const QString origReqSpec = QString::fromStdString(service->getRequiredSpecialization());
     const double origPrice = service->getPrice();
     const int origDuration = service->getDuration();
+
+    QStringList availableCategories = (currentRole == UserRole::SPECIALIST)
+                                          ? currentMasterCategories()
+                                          : allSpecialistCreatedCategories();
+    if (!origCategory.trimmed().isEmpty()) {
+        bool hasOrig = false;
+        for (const auto& c : availableCategories) {
+            if (c.compare(origCategory.trimmed(), Qt::CaseInsensitive) == 0) {
+                hasOrig = true;
+                break;
+            }
+        }
+        if (!hasOrig) {
+            availableCategories.prepend(origCategory.trimmed());
+        }
+    }
 
     QDialog dlg(this);
     dlg.setWindowTitle("Редактирование услуги");
@@ -773,11 +846,13 @@ void MainWindow::onEditServiceById(int serviceId) {
     configureModalDialog(dlg, 470, 260);
 
     QLineEdit nameEdit(origName, &dlg);
-    QLineEdit specEdit(origSpec, &dlg);
-    if (currentRole == UserRole::SPECIALIST) {
-        specEdit.setText(masterSpecialization.isEmpty() ? specEdit.text() : masterSpecialization);
-        specEdit.setReadOnly(true);
+    QComboBox categoryCombo(&dlg);
+    categoryCombo.setEditable(currentRole == UserRole::ADMIN);
+    for (const QString& cat : availableCategories) {
+        categoryCombo.addItem(cat);
     }
+    int catIdx = categoryCombo.findText(origCategory, Qt::MatchFixedString);
+    if (catIdx >= 0) categoryCombo.setCurrentIndex(catIdx);
 
     QDoubleSpinBox priceSpin(&dlg);
     priceSpin.setRange(0.0, 10000.0);
@@ -791,7 +866,7 @@ void MainWindow::onEditServiceById(int serviceId) {
     durationSpin.setSuffix(" мин");
 
     form.addRow("Название услуги *:", &nameEdit);
-    form.addRow("Специализация *:", &specEdit);
+    form.addRow("Категория *:", &categoryCombo);
     form.addRow("Стоимость:", &priceSpin);
     form.addRow("Длительность:", &durationSpin);
 
@@ -800,7 +875,7 @@ void MainWindow::onEditServiceById(int serviceId) {
     connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
         const QString name = nameEdit.text().trimmed();
-        const QString specialization = specEdit.text().trimmed();
+        const QString category = categoryCombo.currentText().trimmed();
         const double price = priceSpin.value();
         const int duration = durationSpin.value();
 
@@ -808,28 +883,23 @@ void MainWindow::onEditServiceById(int serviceId) {
             QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите название услуги.");
             return;
         }
-        if (specialization.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию услуги.");
-            return;
-        }
-
-        if (currentRole == UserRole::SPECIALIST && !masterSpecialization.isEmpty() &&
-            specialization.compare(masterSpecialization, Qt::CaseInsensitive) != 0) {
-            QMessageBox::warning(&dlg, "Ошибка валидации",
-                                 QString("Вы можете указывать только свою специализацию: %1.")
-                                     .arg(masterSpecialization));
+        if (category.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Выберите или укажите категорию услуги.");
             return;
         }
 
         const bool unchanged = (name == origName &&
-                                specialization == origSpec &&
+                                category == origCategory &&
                                 qFuzzyCompare(price + 1.0, origPrice + 1.0) &&
                                 duration == origDuration);
 
+        const QString reqSpec = (currentRole == UserRole::SPECIALIST && !masterSpecialization.isEmpty())
+                                    ? masterSpecialization
+                                    : origReqSpec;
         const int ownerId = (currentRole == UserRole::SPECIALIST) ? currentSpecialistId : -1;
         bool updated = false;
         try {
-            updated = manager->editService(serviceId, name, specialization, price, duration, ownerId);
+            updated = manager->editService(serviceId, name, category, price, duration, ownerId, reqSpec);
         } catch (const std::exception& e) {
             if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
                 updated = true;
@@ -842,6 +912,12 @@ void MainWindow::onEditServiceById(int serviceId) {
         if (!updated && !unchanged) {
             QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить услугу.");
             return;
+        }
+
+        if (currentRole == UserRole::SPECIALIST) {
+            if (auto spec = manager->getSpecialist(currentSpecialistId)) {
+                spec->addCategory(category.toStdString());
+            }
         }
 
         dlg.accept();
