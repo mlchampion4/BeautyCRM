@@ -15,6 +15,48 @@
 #include <algorithm>
 #include <ctime>
 
+namespace {
+
+struct ValidatedWorkplaceInput {
+    std::string typeStr;
+    std::string specializationStr;
+};
+
+ValidatedWorkplaceInput validateWorkplaceFields(
+    const std::vector<std::shared_ptr<Workplace>>& workplaces,
+    int ignoreWorkplaceId,
+    int cabinetNumber,
+    const QString& type,
+    const QString& specializationRequired,
+    int maxSpecialists)
+{
+    if (cabinetNumber <= 0) {
+        throw InvalidDataException("Номер кабинета должен быть положительным");
+    }
+
+    const std::string typeStr = type.trimmed().toStdString();
+    const std::string specializationStr = specializationRequired.trimmed().toStdString();
+
+    if (typeStr.empty()) {
+        throw InvalidDataException("Тип рабочего места не может быть пустым");
+    }
+
+    if (maxSpecialists <= 0) {
+        throw InvalidDataException("Максимальное число мастеров должно быть положительным");
+    }
+
+    for (const auto& workplace : workplaces) {
+        if (workplace && workplace->getId() != ignoreWorkplaceId &&
+            workplace->getCabinetNumber() == cabinetNumber) {
+            throw InvalidDataException("Кабинет с таким номером уже существует");
+        }
+    }
+
+    return {typeStr, specializationStr};
+}
+
+} // namespace
+
 SalonManager::SalonManager(QObject *parent)
     : QObject(parent),
     engine(std::make_shared<BookingEngine>())
@@ -475,32 +517,14 @@ std::shared_ptr<Workplace> SalonManager::addWorkplace(
     const QString& specializationRequired,
     int maxSpecialists)
 {
-    if (cabinetNumber <= 0) {
-        throw InvalidDataException("Номер кабинета должен быть положительным");
-    }
-
-    const std::string typeStr = type.trimmed().toStdString();
-    const std::string specializationStr = specializationRequired.trimmed().toStdString();
-
-    if (typeStr.empty()) {
-        throw InvalidDataException("Тип рабочего места не может быть пустым");
-    }
-
-    if (maxSpecialists <= 0) {
-        throw InvalidDataException("Максимальное число мастеров должно быть положительным");
-    }
-
-    for (const auto& workplace : data.workplaces) {
-        if (workplace && workplace->getCabinetNumber() == cabinetNumber) {
-            throw InvalidDataException("Кабинет с таким номером уже существует");
-        }
-    }
+    const auto validated = validateWorkplaceFields(
+        data.workplaces, -1, cabinetNumber, type, specializationRequired, maxSpecialists);
 
     auto workplace = std::make_shared<Workplace>(
         nextWorkplaceId++,
         cabinetNumber,
-        typeStr,
-        specializationStr,
+        validated.typeStr,
+        validated.specializationStr,
         maxSpecialists);
 
     data.workplaces.push_back(workplace);
@@ -519,26 +543,8 @@ bool SalonManager::editWorkplace(
     const QString& specializationRequired,
     int maxSpecialists)
 {
-    if (cabinetNumber <= 0) {
-        throw InvalidDataException("Номер кабинета должен быть положительным");
-    }
-
-    const std::string typeStr = type.trimmed().toStdString();
-    const std::string specializationStr = specializationRequired.trimmed().toStdString();
-
-    if (typeStr.empty()) {
-        throw InvalidDataException("Тип рабочего места не может быть пустым");
-    }
-
-    if (maxSpecialists <= 0) {
-        throw InvalidDataException("Максимальное число мастеров должно быть положительным");
-    }
-
-    for (const auto& workplace : data.workplaces) {
-        if (workplace && workplace->getId() != id && workplace->getCabinetNumber() == cabinetNumber) {
-            throw InvalidDataException("Кабинет с таким номером уже существует");
-        }
-    }
+    const auto validated = validateWorkplaceFields(
+        data.workplaces, id, cabinetNumber, type, specializationRequired, maxSpecialists);
 
     auto it = std::find_if(data.workplaces.begin(), data.workplaces.end(),
                            [id](const auto& w) { return w && w->getId() == id; });
@@ -549,8 +555,8 @@ bool SalonManager::editWorkplace(
     auto replacement = std::make_shared<Workplace>(
         id,
         cabinetNumber,
-        typeStr,
-        specializationStr,
+        validated.typeStr,
+        validated.specializationStr,
         maxSpecialists);
 
     *it = replacement;

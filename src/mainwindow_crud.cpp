@@ -17,8 +17,66 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <exception>
+#include <functional>
 
 using namespace salon_ui;
+
+namespace {
+
+bool runWorkplaceDialog(
+    QWidget *parent,
+    const QString& title,
+    int initialCab,
+    const QString& initialType,
+    const QString& initialSpec,
+    int initialMaxSpecs,
+    const std::function<bool(int cab, const QString& type, const QString& spec, int maxSpecs, QDialog& dlg)>& onSubmit)
+{
+    QDialog dlg(parent);
+    dlg.setWindowTitle(title);
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 450, 260);
+
+    QSpinBox cabSpin(&dlg);
+    cabSpin.setRange(1, 999);
+    cabSpin.setValue(initialCab);
+
+    QLineEdit typeEdit(initialType, &dlg);
+    QLineEdit specEdit(initialSpec, &dlg);
+    specEdit.setPlaceholderText("Оставьте пустым для универсального");
+
+    QSpinBox maxSpecSpin(&dlg);
+    maxSpecSpin.setRange(1, 20);
+    maxSpecSpin.setValue(initialMaxSpecs);
+
+    form.addRow("Номер кабинета *:", &cabSpin);
+    form.addRow("Тип помещения *:", &typeEdit);
+    form.addRow("Специализация:", &specEdit);
+    form.addRow("Макс. мастеров *:", &maxSpecSpin);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    QObject::connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    QObject::connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const int cab = cabSpin.value();
+        const QString type = typeEdit.text().trimmed();
+        const QString spec = specEdit.text().trimmed();
+        const int maxSpecs = maxSpecSpin.value();
+
+        if (type.isEmpty()) {
+            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите тип помещения.");
+            return;
+        }
+
+        if (onSubmit(cab, type, spec, maxSpecs, dlg)) {
+            dlg.accept();
+        }
+    });
+
+    return dlg.exec() == QDialog::Accepted;
+}
+
+} // namespace
 
 void MainWindow::updateClientsTable() {
     if (!clientsTable) return;
@@ -1026,50 +1084,24 @@ void MainWindow::onAddWorkplaceClicked() {
         return;
     }
 
-    QDialog dlg(this);
-    dlg.setWindowTitle("Новый кабинет");
-    QFormLayout form(&dlg);
-    configureModalDialog(dlg, 450, 260);
+    const bool accepted = runWorkplaceDialog(
+        this,
+        "Новый кабинет",
+        104,
+        "Стандартный кабинет",
+        QString(),
+        1,
+        [this](int cab, const QString& type, const QString& spec, int maxSpecs, QDialog& dlg) {
+            try {
+                manager->addWorkplace(cab, type, spec, maxSpecs);
+                return true;
+            } catch (const std::exception& e) {
+                QMessageBox::warning(&dlg, "Ошибка добавления кабинета", QString::fromUtf8(e.what()));
+                return false;
+            }
+        });
 
-    QSpinBox cabSpin;
-    cabSpin.setRange(1, 999);
-    cabSpin.setValue(104);
-
-    QLineEdit typeEdit, specEdit;
-    typeEdit.setText("Стандартный кабинет");
-    specEdit.setPlaceholderText("Оставьте пустым для универсального");
-
-    QSpinBox maxSpecSpin(&dlg);
-    maxSpecSpin.setRange(1, 20);
-    maxSpecSpin.setValue(1);
-
-    form.addRow("Номер кабинета *:", &cabSpin);
-    form.addRow("Тип помещения *:", &typeEdit);
-    form.addRow("Специализация:", &specEdit);
-    form.addRow("Макс. мастеров *:", &maxSpecSpin);
-
-    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    form.addRow(&buttons);
-    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
-        const QString type = typeEdit.text().trimmed();
-        const QString spec = specEdit.text().trimmed();
-        const int maxSpecs = maxSpecSpin.value();
-
-        if (type.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите тип помещения.");
-            return;
-        }
-
-        try {
-            manager->addWorkplace(cabSpin.value(), type, spec, maxSpecs);
-            dlg.accept();
-        } catch (const std::exception& e) {
-            QMessageBox::warning(&dlg, "Ошибка добавления кабинета", QString::fromUtf8(e.what()));
-        }
-    });
-
-    if (dlg.exec() != QDialog::Accepted) return;
+    if (!accepted) return;
 
     refreshAllViews();
     statusBar()->showMessage("Кабинет успешно добавлен", 4000);
@@ -1096,68 +1128,41 @@ void MainWindow::onEditWorkplaceById(int wpId) {
     const QString origSpec = QString::fromStdString(wp->getSpecializationRequired());
     const int origMaxSpecs = std::max(1, wp->getMaxSpecialists());
 
-    QDialog dlg(this);
-    dlg.setWindowTitle("Редактирование кабинета");
-    QFormLayout form(&dlg);
-    configureModalDialog(dlg, 450, 260);
+    const bool accepted = runWorkplaceDialog(
+        this,
+        "Редактирование кабинета",
+        origCab,
+        origType,
+        origSpec,
+        origMaxSpecs,
+        [this, wpId, origCab, origType, origSpec, origMaxSpecs](
+            int cab, const QString& type, const QString& spec, int maxSpecs, QDialog& dlg) {
+            const bool unchanged = (cab == origCab &&
+                                    type == origType &&
+                                    spec == origSpec &&
+                                    maxSpecs == origMaxSpecs);
 
-    QSpinBox cabSpin(&dlg);
-    cabSpin.setRange(1, 999);
-    cabSpin.setValue(origCab);
-
-    QLineEdit typeEdit(origType, &dlg);
-    QLineEdit specEdit(origSpec, &dlg);
-    specEdit.setPlaceholderText("Оставьте пустым для универсального");
-
-    QSpinBox maxSpecSpin(&dlg);
-    maxSpecSpin.setRange(1, 20);
-    maxSpecSpin.setValue(origMaxSpecs);
-
-    form.addRow("Номер кабинета *:", &cabSpin);
-    form.addRow("Тип помещения *:", &typeEdit);
-    form.addRow("Специализация:", &specEdit);
-    form.addRow("Макс. мастеров *:", &maxSpecSpin);
-
-    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    form.addRow(&buttons);
-    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
-        const int cab = cabSpin.value();
-        const QString type = typeEdit.text().trimmed();
-        const QString spec = specEdit.text().trimmed();
-        const int maxSpecs = maxSpecSpin.value();
-
-        if (type.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите тип помещения.");
-            return;
-        }
-
-        const bool unchanged = (cab == origCab &&
-                                type == origType &&
-                                spec == origSpec &&
-                                maxSpecs == origMaxSpecs);
-
-        bool updated = false;
-        try {
-            updated = manager->editWorkplace(wpId, cab, type, spec, maxSpecs);
-        } catch (const std::exception& e) {
-            if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
-                updated = true;
-            } else {
-                QMessageBox::warning(&dlg, "Ошибка сохранения", QString::fromUtf8(e.what()));
-                return;
+            bool updated = false;
+            try {
+                updated = manager->editWorkplace(wpId, cab, type, spec, maxSpecs);
+            } catch (const std::exception& e) {
+                if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
+                    updated = true;
+                } else {
+                    QMessageBox::warning(&dlg, "Ошибка сохранения", QString::fromUtf8(e.what()));
+                    return false;
+                }
             }
-        }
 
-        if (!updated && !unchanged) {
-            QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить кабинет.");
-            return;
-        }
+            if (!updated && !unchanged) {
+                QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить кабинет.");
+                return false;
+            }
 
-        dlg.accept();
-    });
+            return true;
+        });
 
-    if (dlg.exec() != QDialog::Accepted) return;
+    if (!accepted) return;
 
     refreshAllViews();
     statusBar()->showMessage(QString("Кабинет №%1 обновлён").arg(wpId), 4000);
