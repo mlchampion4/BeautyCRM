@@ -246,6 +246,19 @@ void StorageManager::loadClientLine(SalonData& data, const std::vector<std::stri
 void StorageManager::loadSpecialistLine(SalonData& data, const std::vector<std::string>& t) {
     if (t.size() < 6) throw SalonException("Некорректная строка мастера");
     auto spec = std::make_shared<Specialist>(std::stoi(t[0]), t[1], t[2], t[3], t[4]);
+
+    double savedRating = 0.0;
+    int savedReviews = 0;
+    if (t.size() >= 6 && !t[5].empty()) {
+        savedRating = std::stod(t[5]);
+    }
+    if (t.size() >= 7 && !t[6].empty()) {
+        savedReviews = std::max(0, std::stoi(t[6]));
+    }
+    if (savedReviews > 0 && savedRating > 0.0) {
+        spec->restoreRating(savedRating, savedReviews);
+    }
+
     if (t.size() >= 8) {
         spec->setActive(std::stoi(t[7]) != 0);
     }

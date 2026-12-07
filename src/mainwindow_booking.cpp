@@ -735,10 +735,59 @@ void MainWindow::onCompleteAppointmentById(int appointmentId) {
 
     try {
         auto appt = manager->getAppointment(appointmentId);
-        const double finalCost = appt ? appt->calculateFinalCost() : 0.0;
-        const int targetClientId = (appt && appt->getClient()) ? appt->getClient()->getId() : -1;
+        if (!appt) {
+            QMessageBox::warning(this, "Ошибка", "Запись не найдена.");
+            return;
+        }
+        if (appt->getStatus() != Status::CONFIRMED) {
+            QMessageBox::warning(this, "Невозможно",
+                                 "Завершить можно только предварительно подтверждённую запись.");
+            return;
+        }
+
+        int ratingScore = 5;
+        QDialog rateDlg(this);
+        rateDlg.setWindowTitle("Оценка работы мастера");
+        rateDlg.setModal(true);
+        QFormLayout form(&rateDlg);
+        configureModalDialog(rateDlg, 420, 180);
+
+        auto *specLabel = new QLabel(
+            appt->getSpecialist() ? QString::fromStdString(appt->getSpecialist()->getName()) : QStringLiteral("Мастер"),
+            &rateDlg);
+        auto *rateSpin = new QSpinBox(&rateDlg);
+        rateSpin->setRange(1, 5);
+        rateSpin->setValue(5);
+        rateSpin->setSuffix(" / 5");
+
+        form.addRow("Мастер:", specLabel);
+        form.addRow("Оценка клиента *:", rateSpin);
+
+        QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &rateDlg);
+        form.addRow(&buttons);
+        connect(&buttons, &QDialogButtonBox::rejected, &rateDlg, &QDialog::reject);
+        connect(&buttons, &QDialogButtonBox::accepted, &rateDlg, [&]() {
+            ratingScore = rateSpin->value();
+            rateDlg.accept();
+        });
+
+        if (rateDlg.exec() != QDialog::Accepted) {
+            return;
+        }
+
+        const double finalCost = appt->calculateFinalCost();
+        const int targetClientId = appt->getClient() ? appt->getClient()->getId() : -1;
+        const int targetSpecId = appt->getSpecialist() ? appt->getSpecialist()->getId() : -1;
 
         if (manager->completeAppointment(appointmentId)) {
+            if (targetSpecId > 0) {
+                if (auto spec = manager->getSpecialist(targetSpecId)) {
+                    spec->updateRating(ratingScore);
+                }
+            } else if (appt->getSpecialist()) {
+                appt->getSpecialist()->updateRating(ratingScore);
+            }
+
             int earned = 0;
             if (finalCost > 0.0) {
                 earned = std::max(1, static_cast<int>(std::floor(finalCost * 0.05 + 1e-9)));
@@ -746,7 +795,7 @@ void MainWindow::onCompleteAppointmentById(int appointmentId) {
                     if (auto client = manager->getClient(targetClientId)) {
                         client->addBonusPoints(earned);
                     }
-                } else if (appt && appt->getClient()) {
+                } else if (appt->getClient()) {
                     appt->getClient()->addBonusPoints(earned);
                 }
             }
@@ -755,12 +804,9 @@ void MainWindow::onCompleteAppointmentById(int appointmentId) {
             refreshAllViews();
             statusBar()->showMessage(
                 earned > 0
-                    ? QString("Запись №%1 завершена, начислено бонусов: +%2").arg(appointmentId).arg(earned)
-                    : QString("Запись №%1 завершена").arg(appointmentId),
+                    ? QString("Запись №%1 завершена, оценка %2/5, бонусов: +%3").arg(appointmentId).arg(ratingScore).arg(earned)
+                    : QString("Запись №%1 завершена, оценка %2/5").arg(appointmentId).arg(ratingScore),
                 4000);
-        } else {
-            QMessageBox::warning(this, "Невозможно",
-                                 "Завершить можно только предварительно подтверждённую запись.");
         }
     } catch (const std::exception& e) {
         QMessageBox::warning(this, "Ошибка", QString::fromUtf8(e.what()));

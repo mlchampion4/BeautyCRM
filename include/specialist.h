@@ -46,6 +46,7 @@ public:
     bool providesService(const Service& service) const;
 
     double updateRating(int score);
+    void restoreRating(double ratingValue, int reviewsTotal);
     double getRating() const;
     int getReviewsCount() const;
 

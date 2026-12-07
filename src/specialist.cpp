@@ -195,6 +195,22 @@ double Specialist::updateRating(int score)
     return rating;
 }
 
+void Specialist::restoreRating(double ratingValue, int reviewsTotal)
+{
+    if (reviewsTotal <= 0 || ratingValue <= 0.0)
+    {
+        rating = 0.0;
+        reviewsCount = 0;
+        return;
+    }
+
+    if (ratingValue < 1.0) ratingValue = 1.0;
+    if (ratingValue > 5.0) ratingValue = 5.0;
+
+    rating = ratingValue;
+    reviewsCount = reviewsTotal;
+}
+
 double Specialist::getRating() const
 {
     return rating;

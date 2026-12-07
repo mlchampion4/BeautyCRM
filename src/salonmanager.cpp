@@ -55,7 +55,7 @@ ValidatedWorkplaceInput validateWorkplaceFields(
     return {typeStr, specializationStr};
 }
 
-} // namespace
+}
 
 SalonManager::SalonManager(QObject *parent)
     : QObject(parent),
@@ -300,6 +300,7 @@ bool SalonManager::editSpecialist(
         emailStr,
         specializationStr,
         oldSpec->getSalaryPercent());
+    replacement->restoreRating(oldSpec->getRating(), oldSpec->getReviewsCount());
     replacement->setActive(active);
     for (const auto& cat : oldSpec->getCategories()) {
         replacement->addCategory(cat);
