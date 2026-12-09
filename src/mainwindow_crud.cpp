@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <exception>
 #include <functional>
+#include <memory>
 
 using namespace salon_ui;
 
@@ -74,6 +75,35 @@ bool runWorkplaceDialog(
     });
 
     return dlg.exec() == QDialog::Accepted;
+}
+
+bool findCategorySpecialization(const SalonManager *manager, const QString& category, QString& outSpec) {
+    if (!manager) return false;
+    for (const auto& s : manager->getData().specialists) {
+        if (!s) continue;
+        for (const auto& c : s->getCategories()) {
+            if (QString::fromStdString(c).trimmed().compare(category, Qt::CaseInsensitive) == 0) {
+                if (outSpec.isEmpty()) {
+                    outSpec = QString::fromStdString(s->getSpecialization()).trimmed();
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void ensureSpecialistServiceAndCategory(const SalonManager *manager,
+                                        int specialistId,
+                                        const QString& category,
+                                        const std::shared_ptr<Service>& service) {
+    if (!manager || specialistId <= 0) return;
+    auto spec = manager->getSpecialist(specialistId);
+    if (!spec) return;
+    spec->addCategory(category.toStdString());
+    if (service) {
+        spec->addService(service);
+    }
 }
 
 } // namespace
@@ -816,21 +846,7 @@ void MainWindow::onAddServiceClicked() {
 
         QString reqSpec = masterSpecialization;
         if (currentRole == UserRole::ADMIN) {
-            bool matchedSpecialist = false;
-            for (const auto& s : manager->getData().specialists) {
-                if (!s) continue;
-                for (const auto& c : s->getCategories()) {
-                    if (QString::fromStdString(c).trimmed().compare(category, Qt::CaseInsensitive) == 0) {
-                        matchedSpecialist = true;
-                        if (reqSpec.isEmpty()) {
-                            reqSpec = QString::fromStdString(s->getSpecialization()).trimmed();
-                        }
-                        break;
-                    }
-                }
-                if (matchedSpecialist) break;
-            }
-            if (!matchedSpecialist) {
+            if (!findCategorySpecialization(manager, category, reqSpec)) {
                 QMessageBox::warning(&dlg, "Ошибка ввода",
                                      "Категория должна быть создана хотя бы одним мастером.");
                 return;
@@ -839,12 +855,8 @@ void MainWindow::onAddServiceClicked() {
 
         try {
             auto createdService = manager->addService(name, category, priceSpin.value(), durationSpin.value(), reqSpec);
-            if (currentRole == UserRole::SPECIALIST && createdService) {
-                auto spec = manager->getSpecialist(currentSpecialistId);
-                if (spec) {
-                    spec->addCategory(category.toStdString());
-                    spec->addService(createdService);
-                }
+            if (currentRole == UserRole::SPECIALIST) {
+                ensureSpecialistServiceAndCategory(manager, currentSpecialistId, category, createdService);
             }
             dlg.accept();
         } catch (const std::exception& e) {
@@ -973,9 +985,7 @@ void MainWindow::onEditServiceById(int serviceId) {
         }
 
         if (currentRole == UserRole::SPECIALIST) {
-            if (auto spec = manager->getSpecialist(currentSpecialistId)) {
-                spec->addCategory(category.toStdString());
-            }
+            ensureSpecialistServiceAndCategory(manager, currentSpecialistId, category, nullptr);
         }
 
         dlg.accept();
