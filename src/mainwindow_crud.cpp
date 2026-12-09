@@ -77,6 +77,43 @@ bool runWorkplaceDialog(
     return dlg.exec() == QDialog::Accepted;
 }
 
+bool validatePersonFields(QWidget *parent,
+                          const QString& name,
+                          const QString& nameErr,
+                          const QString& phone,
+                          const QString& email,
+                          const QString& emailErr) {
+    if (name.isEmpty()) {
+        QMessageBox::warning(parent, "Ошибка ввода", nameErr);
+        return false;
+    }
+    if (!isValidPhone(phone)) {
+        QMessageBox::warning(parent, "Ошибка ввода", "Телефон должен быть в формате +375 (29|44|25) 000-00-00.");
+        return false;
+    }
+    if (!isValidEmail(email)) {
+        QMessageBox::warning(parent, "Ошибка ввода", emailErr);
+        return false;
+    }
+    return true;
+}
+
+bool validateSpecialistFields(QWidget *parent,
+                              const QString& name,
+                              const QString& spec,
+                              const QString& phone,
+                              const QString& email) {
+    if (!validatePersonFields(parent, name, "Укажите ФИО мастера.", phone, email,
+                              "Email должен быть в формате master@salon.by.")) {
+        return false;
+    }
+    if (spec.isEmpty()) {
+        QMessageBox::warning(parent, "Ошибка ввода", "Укажите специализацию мастера.");
+        return false;
+    }
+    return true;
+}
+
 bool validateServiceFields(QWidget *parent, const QString& name, const QString& category) {
     if (name.isEmpty()) {
         QMessageBox::warning(parent, "Ошибка ввода", "Укажите название услуги.");
@@ -116,6 +153,72 @@ void ensureSpecialistServiceAndCategory(const SalonManager *manager,
     if (service) {
         spec->addService(service);
     }
+}
+
+bool runServiceDialog(
+    QWidget *parent,
+    const QString& title,
+    const QString& initialName,
+    const QStringList& categories,
+    const QString& initialCategory,
+    bool editableCategory,
+    double initialPrice,
+    int initialDuration,
+    const std::function<bool(const QString& name, const QString& category, double price, int duration, QDialog& dlg)>& onSubmit)
+{
+    QDialog dlg(parent);
+    dlg.setWindowTitle(title);
+    QFormLayout form(&dlg);
+    configureModalDialog(dlg, 470, 260);
+
+    QLineEdit nameEdit(initialName, &dlg);
+    nameEdit.setPlaceholderText("Например: Мужская стрижка");
+
+    QComboBox categoryCombo(&dlg);
+    categoryCombo.setEditable(editableCategory);
+    for (const QString& cat : categories) {
+        categoryCombo.addItem(cat);
+    }
+    if (!initialCategory.isEmpty()) {
+        const int catIdx = categoryCombo.findText(initialCategory, Qt::MatchFixedString);
+        if (catIdx >= 0) {
+            categoryCombo.setCurrentIndex(catIdx);
+        } else if (editableCategory) {
+            categoryCombo.setCurrentText(initialCategory);
+        }
+    }
+
+    QDoubleSpinBox priceSpin(&dlg);
+    priceSpin.setRange(0.0, 10000.0);
+    priceSpin.setValue(initialPrice);
+    priceSpin.setSuffix(" BYN");
+
+    QSpinBox durationSpin(&dlg);
+    durationSpin.setRange(5, 480);
+    durationSpin.setSingleStep(5);
+    durationSpin.setValue(initialDuration);
+    durationSpin.setSuffix(" мин");
+
+    form.addRow("Название услуги *:", &nameEdit);
+    form.addRow("Категория *:", &categoryCombo);
+    form.addRow("Стоимость:", &priceSpin);
+    form.addRow("Длительность:", &durationSpin);
+
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form.addRow(&buttons);
+    QObject::connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    QObject::connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString name = nameEdit.text().trimmed();
+        const QString category = categoryCombo.currentText().trimmed();
+        if (!validateServiceFields(&dlg, name, category)) {
+            return;
+        }
+        if (onSubmit(name, category, priceSpin.value(), durationSpin.value(), dlg)) {
+            dlg.accept();
+        }
+    });
+
+    return dlg.exec() == QDialog::Accepted;
 }
 
 } // namespace
@@ -216,16 +319,8 @@ void MainWindow::onAddClientClicked() {
         const QString phone = phoneEdit.text().trimmed();
         const QString email = emailEdit.text().trimmed().isEmpty() ? "no@email.by" : emailEdit.text().trimmed();
 
-        if (name.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО клиента.");
-            return;
-        }
-        if (!isValidPhone(phone)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29|44|25) 000-00-00.");
-            return;
-        }
-        if (!isValidEmail(email)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате client@example.by.");
+        if (!validatePersonFields(&dlg, name, "Укажите ФИО клиента.", phone, email,
+                                  "Email должен быть в формате client@example.by.")) {
             return;
         }
 
@@ -290,16 +385,8 @@ void MainWindow::onEditClientById(int clientId) {
         const QString email = emailEdit.text().trimmed();
         const int bonus = bonusSpin.value();
 
-        if (name.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО клиента.");
-            return;
-        }
-        if (!isValidPhone(phone)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29|44|25) 000-00-00.");
-            return;
-        }
-        if (!isValidEmail(email)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате client@example.by.");
+        if (!validatePersonFields(&dlg, name, "Укажите ФИО клиента.", phone, email,
+                                  "Email должен быть в формате client@example.by.")) {
             return;
         }
 
@@ -514,20 +601,7 @@ void MainWindow::onAddSpecialistClicked() {
         const QString phone = phoneEdit.text().trimmed();
         const QString email = emailEdit.text().trimmed();
 
-        if (name.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО мастера.");
-            return;
-        }
-        if (spec.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию мастера.");
-            return;
-        }
-        if (!isValidPhone(phone)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29|44|25) 000-00-00.");
-            return;
-        }
-        if (!isValidEmail(email)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате master@salon.by.");
+        if (!validateSpecialistFields(&dlg, name, spec, phone, email)) {
             return;
         }
 
@@ -595,20 +669,7 @@ void MainWindow::onEditSpecialistById(int specId) {
         const QString email = emailEdit.text().trimmed();
         const bool active = activeCheck.isChecked();
 
-        if (name.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите ФИО мастера.");
-            return;
-        }
-        if (specialization.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите специализацию мастера.");
-            return;
-        }
-        if (!isValidPhone(phone)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Телефон должен быть в формате +375 (29|44|25) 000-00-00.");
-            return;
-        }
-        if (!isValidEmail(email)) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Email должен быть в формате master@salon.by.");
+        if (!validateSpecialistFields(&dlg, name, specialization, phone, email)) {
             return;
         }
 
@@ -810,68 +871,40 @@ void MainWindow::onAddServiceClicked() {
         return;
     }
 
-    QDialog dlg(this);
-    dlg.setWindowTitle("Новая услуга");
-    QFormLayout form(&dlg);
-    configureModalDialog(dlg, 470, 260);
-
-    QLineEdit nameEdit(&dlg);
-    nameEdit.setPlaceholderText("Например: Мужская стрижка");
-
-    QComboBox categoryCombo(&dlg);
-    categoryCombo.setEditable(currentRole == UserRole::ADMIN);
-    for (const QString& cat : availableCategories) {
-        categoryCombo.addItem(cat);
-    }
-
-    QDoubleSpinBox priceSpin(&dlg);
-    priceSpin.setRange(0.0, 10000.0);
-    priceSpin.setValue(50.0);
-    priceSpin.setSuffix(" BYN");
-
-    QSpinBox durationSpin(&dlg);
-    durationSpin.setRange(5, 480);
-    durationSpin.setSingleStep(5);
-    durationSpin.setValue(60);
-    durationSpin.setSuffix(" мин");
-
-    form.addRow("Название услуги *:", &nameEdit);
-    form.addRow("Категория *:", &categoryCombo);
-    form.addRow("Стоимость:", &priceSpin);
-    form.addRow("Длительность:", &durationSpin);
-
-    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    form.addRow(&buttons);
-    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
-        const QString name = nameEdit.text().trimmed();
-        const QString category = categoryCombo.currentText().trimmed();
-
-        if (!validateServiceFields(&dlg, name, category)) {
-            return;
-        }
-
-        QString reqSpec = masterSpecialization;
-        if (currentRole == UserRole::ADMIN) {
-            if (!findCategorySpecialization(manager, category, reqSpec)) {
+    const bool accepted = runServiceDialog(
+        this,
+        "Новая услуга",
+        QString(),
+        availableCategories,
+        QString(),
+        currentRole == UserRole::ADMIN,
+        50.0,
+        60,
+        [this, masterSpecialization](const QString& name,
+                                     const QString& category,
+                                     double price,
+                                     int duration,
+                                     QDialog& dlg) {
+            QString reqSpec = masterSpecialization;
+            if (currentRole == UserRole::ADMIN && !findCategorySpecialization(manager, category, reqSpec)) {
                 QMessageBox::warning(&dlg, "Ошибка ввода",
                                      "Категория должна быть создана хотя бы одним мастером.");
-                return;
+                return false;
             }
-        }
 
-        try {
-            auto createdService = manager->addService(name, category, priceSpin.value(), durationSpin.value(), reqSpec);
-            if (currentRole == UserRole::SPECIALIST) {
-                ensureSpecialistServiceAndCategory(manager, currentSpecialistId, category, createdService);
+            try {
+                auto createdService = manager->addService(name, category, price, duration, reqSpec);
+                if (currentRole == UserRole::SPECIALIST) {
+                    ensureSpecialistServiceAndCategory(manager, currentSpecialistId, category, createdService);
+                }
+                return true;
+            } catch (const std::exception& e) {
+                QMessageBox::warning(&dlg, "Ошибка добавления услуги", QString::fromUtf8(e.what()));
+                return false;
             }
-            dlg.accept();
-        } catch (const std::exception& e) {
-            QMessageBox::warning(&dlg, "Ошибка добавления услуги", QString::fromUtf8(e.what()));
-        }
-    });
+        });
 
-    if (dlg.exec() != QDialog::Accepted) return;
+    if (!accepted) return;
 
     saveAutoSave();
     refreshAllViews();
@@ -917,83 +950,51 @@ void MainWindow::onEditServiceById(int serviceId) {
         }
     }
 
-    QDialog dlg(this);
-    dlg.setWindowTitle("Редактирование услуги");
-    QFormLayout form(&dlg);
-    configureModalDialog(dlg, 470, 260);
+    const bool accepted = runServiceDialog(
+        this,
+        "Редактирование услуги",
+        origName,
+        availableCategories,
+        origCategory,
+        currentRole == UserRole::ADMIN,
+        origPrice,
+        origDuration,
+        [this, serviceId, masterSpecialization, origName, origCategory, origReqSpec, origPrice, origDuration](
+            const QString& name, const QString& category, double price, int duration, QDialog& dlg) {
+            const bool unchanged = (name == origName &&
+                                    category == origCategory &&
+                                    qFuzzyCompare(price + 1.0, origPrice + 1.0) &&
+                                    duration == origDuration);
 
-    QLineEdit nameEdit(origName, &dlg);
-    QComboBox categoryCombo(&dlg);
-    categoryCombo.setEditable(currentRole == UserRole::ADMIN);
-    for (const QString& cat : availableCategories) {
-        categoryCombo.addItem(cat);
-    }
-    int catIdx = categoryCombo.findText(origCategory, Qt::MatchFixedString);
-    if (catIdx >= 0) categoryCombo.setCurrentIndex(catIdx);
-
-    QDoubleSpinBox priceSpin(&dlg);
-    priceSpin.setRange(0.0, 10000.0);
-    priceSpin.setValue(origPrice);
-    priceSpin.setSuffix(" BYN");
-
-    QSpinBox durationSpin(&dlg);
-    durationSpin.setRange(5, 480);
-    durationSpin.setSingleStep(5);
-    durationSpin.setValue(origDuration);
-    durationSpin.setSuffix(" мин");
-
-    form.addRow("Название услуги *:", &nameEdit);
-    form.addRow("Категория *:", &categoryCombo);
-    form.addRow("Стоимость:", &priceSpin);
-    form.addRow("Длительность:", &durationSpin);
-
-    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    form.addRow(&buttons);
-    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    connect(&buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
-        const QString name = nameEdit.text().trimmed();
-        const QString category = categoryCombo.currentText().trimmed();
-        const double price = priceSpin.value();
-        const int duration = durationSpin.value();
-
-        if (!validateServiceFields(&dlg, name, category)) {
-            return;
-        }
-
-        const bool unchanged = (name == origName &&
-                                category == origCategory &&
-                                qFuzzyCompare(price + 1.0, origPrice + 1.0) &&
-                                duration == origDuration);
-
-        const QString reqSpec = (currentRole == UserRole::SPECIALIST && !masterSpecialization.isEmpty())
-                                    ? masterSpecialization
-                                    : origReqSpec;
-        const int ownerId = (currentRole == UserRole::SPECIALIST) ? currentSpecialistId : -1;
-        bool updated = false;
-        try {
-            updated = manager->editService(serviceId, name, category, price, duration, ownerId, reqSpec);
-        } catch (const std::exception& e) {
-            if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
-                updated = true;
-            } else {
-                QMessageBox::warning(&dlg, "Ошибка сохранения", QString::fromUtf8(e.what()));
-                return;
+            const QString reqSpec = (currentRole == UserRole::SPECIALIST && !masterSpecialization.isEmpty())
+                                        ? masterSpecialization
+                                        : origReqSpec;
+            const int ownerId = (currentRole == UserRole::SPECIALIST) ? currentSpecialistId : -1;
+            bool updated = false;
+            try {
+                updated = manager->editService(serviceId, name, category, price, duration, ownerId, reqSpec);
+            } catch (const std::exception& e) {
+                if (unchanged || isNoChangeOrSelfConflictMessage(QString::fromUtf8(e.what()))) {
+                    updated = true;
+                } else {
+                    QMessageBox::warning(&dlg, "Ошибка сохранения", QString::fromUtf8(e.what()));
+                    return false;
+                }
             }
-        }
 
-        if (!updated && !unchanged) {
-            QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить услугу.");
-            return;
-        }
+            if (!updated && !unchanged) {
+                QMessageBox::warning(&dlg, "Ошибка", "Не удалось обновить услугу.");
+                return false;
+            }
 
-        if (currentRole == UserRole::SPECIALIST) {
-            ensureSpecialistServiceAndCategory(manager, currentSpecialistId, category, nullptr);
-        }
+            if (currentRole == UserRole::SPECIALIST) {
+                ensureSpecialistServiceAndCategory(manager, currentSpecialistId, category, nullptr);
+            }
 
-        dlg.accept();
-    });
+            return true;
+        });
 
-    if (dlg.exec() != QDialog::Accepted) return;
+    if (!accepted) return;
 
     saveAutoSave();
     refreshAllViews();
