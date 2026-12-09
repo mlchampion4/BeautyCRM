@@ -77,6 +77,18 @@ bool runWorkplaceDialog(
     return dlg.exec() == QDialog::Accepted;
 }
 
+bool validateServiceFields(QWidget *parent, const QString& name, const QString& category) {
+    if (name.isEmpty()) {
+        QMessageBox::warning(parent, "Ошибка ввода", "Укажите название услуги.");
+        return false;
+    }
+    if (category.isEmpty()) {
+        QMessageBox::warning(parent, "Ошибка ввода", "Выберите или укажите категорию услуги.");
+        return false;
+    }
+    return true;
+}
+
 bool findCategorySpecialization(const SalonManager *manager, const QString& category, QString& outSpec) {
     if (!manager) return false;
     for (const auto& s : manager->getData().specialists) {
@@ -835,12 +847,7 @@ void MainWindow::onAddServiceClicked() {
         const QString name = nameEdit.text().trimmed();
         const QString category = categoryCombo.currentText().trimmed();
 
-        if (name.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите название услуги.");
-            return;
-        }
-        if (category.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Выберите или укажите категорию услуги.");
+        if (!validateServiceFields(&dlg, name, category)) {
             return;
         }
 
@@ -949,12 +956,7 @@ void MainWindow::onEditServiceById(int serviceId) {
         const double price = priceSpin.value();
         const int duration = durationSpin.value();
 
-        if (name.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Укажите название услуги.");
-            return;
-        }
-        if (category.isEmpty()) {
-            QMessageBox::warning(&dlg, "Ошибка ввода", "Выберите или укажите категорию услуги.");
+        if (!validateServiceFields(&dlg, name, category)) {
             return;
         }
 
