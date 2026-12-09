@@ -153,8 +153,15 @@ void MainWindow::refreshAllViews() {
         updateWorkplacesTable();
         updateAppointmentsTable();
         updateBookingCategories();
-        resetBookingSecondStage();
-        populateAvailableTimeSlots(false);
+
+        if (categoryComboBox && categoryComboBox->count() > 0 &&
+            (currentRole == UserRole::ADMIN || currentRole == UserRole::CLIENT)) {
+            onCategorySelectionChanged();
+        } else {
+            resetBookingSecondStage();
+            populateAvailableTimeSlots(false);
+        }
+
         fitAllTables();
     } catch (const std::exception& e) {
         if (statusBar()) {
